@@ -1,7 +1,7 @@
 /*------------------------------------------------------------------------------
 * rtcm3e.c : rtcm ver.3 message encoder functions
 *
-*          Copyright (C) 2012-2019 by T.TAKASU, All rights reserved.
+*          Copyright (C) 2012-2020 by T.TAKASU, All rights reserved.
 *
 * references :
 *     see rtcm.c
@@ -35,6 +35,14 @@
 *           2018/10/10 1.17 merge changes for 2.4.2 p13
 *                           change mt for ssr 7 phase biases
 *           2019/05/10 1.21 save galileo E5b data to obs index 2
+*           2020/11/30 1.22 support MT1230 GLONASS code-phase biases
+*                           support MT1131-1137,1041 (NavIC MSM and ephemeris)
+*                           support MT4076 IGS SSR
+*                           fixed invalid delta clock C2 value for SSR 2 and 4
+*                           delete SSR signal and tracking mode ID table
+*                           use API code2idx() to get freq-index
+*                           use API code2freq() to get carrier frequency
+*                           use integer types in stdint.h
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
@@ -44,69 +52,83 @@
 #define PRUNIT_GLO  599584.916          /* rtcm 3 unit of glo pseudorange (m) */
 #define RANGE_MS    (CLIGHT*0.001)      /* range in 1 ms */
 #define P2_10       0.0009765625          /* 2^-10 */
+#define P2_28       3.725290298461914E-09 /* 2^-28 */
 #define P2_34       5.820766091346740E-11 /* 2^-34 */
+#define P2_41       4.547473508864641E-13 /* 2^-41 */
 #define P2_46       1.421085471520200E-14 /* 2^-46 */
 #define P2_59       1.734723475976810E-18 /* 2^-59 */
 #define P2_66       1.355252715606880E-20 /* 2^-66 */
 
 #define ROUND(x)    ((int)floor((x)+0.5))
-#define ROUND_U(x)  ((unsigned int)floor((x)+0.5))
+#define ROUND_U(x)  ((uint32_t)floor((x)+0.5))
 #define MIN(x,y)    ((x)<(y)?(x):(y))
 
-/* msm signal id table -------------------------------------------------------*/
+#define RTCMSATS 31 // Max sats in 1001-1004 and 1009-1012 headers
+
+/* MSM signal ID table -------------------------------------------------------*/
 extern const char *msm_sig_gps[32];
 extern const char *msm_sig_glo[32];
 extern const char *msm_sig_gal[32];
 extern const char *msm_sig_qzs[32];
 extern const char *msm_sig_sbs[32];
 extern const char *msm_sig_cmp[32];
+extern const char *msm_sig_irn[32];
 
-/* ssr update intervals ------------------------------------------------------*/
+/* SSR signal and tracking mode IDs ------------------------------------------*/
+extern const uint8_t ssr_sig_gps[32];
+extern const uint8_t ssr_sig_glo[32];
+extern const uint8_t ssr_sig_gal[32];
+extern const uint8_t ssr_sig_qzs[32];
+extern const uint8_t ssr_sig_cmp[32];
+extern const uint8_t ssr_sig_sbs[32];
+
+/* SSR update intervals ------------------------------------------------------*/
 static const double ssrudint[16]={
     1,2,5,10,15,30,60,120,240,300,600,900,1800,3600,7200,10800
 };
 /* set sign-magnitude bits ---------------------------------------------------*/
-static void setbitg(unsigned char *buff, int pos, int len, int value)
+static void setbitg(uint8_t *buff, int pos, int len, int32_t value)
 {
     setbitu(buff,pos,1,value<0?1:0);
     setbitu(buff,pos+1,len-1,value<0?-value:value);
 }
 /* set signed 38 bit field ---------------------------------------------------*/
-static void set38bits(unsigned char *buff, int pos, double value)
+static void set38bits(uint8_t *buff, int pos, double value)
 {
     int word_h=(int)floor(value/64.0);
-    unsigned int word_l=(unsigned int)(value-word_h*64.0);
+    uint32_t word_l=(uint32_t)(value-word_h*64.0);
     setbits(buff,pos  ,32,word_h);
     setbitu(buff,pos+32,6,word_l);
 }
 /* lock time -----------------------------------------------------------------*/
-static int locktime(gtime_t time, gtime_t *lltime, unsigned char LLI)
+static int locktime(gtime_t time, gtime_t *lltime, uint8_t LLI)
 {
     if (!lltime->time||(LLI&1)) *lltime=time;
     return (int)timediff(time,*lltime);
 }
 /* lock time in double -------------------------------------------------------*/
-static double locktime_d(gtime_t time, gtime_t *lltime, unsigned char LLI)
+static double locktime_d(gtime_t time, gtime_t *lltime, uint8_t LLI)
 {
     if (!lltime->time||(LLI&1)) *lltime=time;
     return timediff(time,*lltime);
 }
-/* glonass frequency channel number in rtcm (0-13,-1:error) ------------------*/
-static int fcn_glo(int sat, rtcm_t *rtcm, int obs_index)
+/* GLONASS frequency channel number in RTCM (FCN+7,-1:error) -----------------*/
+static int fcn_glo(int sat, rtcm_t *rtcm)
 {
-    int prn,fcn;
+    int prn;
 
-    if (satsys(sat,&prn)!=SYS_GLO) return -1;
-    if (rtcm->nav.geph[prn-1].sat==sat) {
-        fcn=rtcm->nav.geph[prn-1].frq+7;
-    } else {
-        /* if freq slot not available from nav data check MSM obs data */
-        fcn=(int)rtcm->obs.data[obs_index].freq;
-        if (fcn>13) fcn=-1;  /* set invalid result flag */
+    if (satsys(sat,&prn)!=SYS_GLO) {
+        return -1;
     }
-    return fcn;
+    if (rtcm->nav.geph[prn-1].sat==sat) {
+        return rtcm->nav.geph[prn-1].frq+7;
+    }
+    if (rtcm->nav.glo_fcn[prn-1]>0) { /* fcn+8 (0: no data) */
+        return rtcm->nav.glo_fcn[prn-1]-8+7;
 }
-/* lock time indicator (ref [2] table 3.4-2) ---------------------------------*/
+    return -1;
+}
+/* lock time indicator (ref [17] table 3.4-2) --------------------------------*/
 static int to_lock(int lock)
 {
     if (lock<0  ) return 0;
@@ -118,7 +140,7 @@ static int to_lock(int lock)
     if (lock<937) return (lock+3096)/32;
     return 127;
 }
-/* msm lock time indicator (ref [17] table 3.5-74) ---------------------------*/
+/* MSM lock time indicator (ref [17] table 3.5-74) ---------------------------*/
 static int to_msm_lock(double lock)
 {
     if (lock<0.032  ) return 0;
@@ -138,11 +160,11 @@ static int to_msm_lock(double lock)
     if (lock<524.288) return 14;
     return 15;
 }
-/* msm lock time indicator with extended-resolution (ref [17] table 3.5-76) --*/
+/* MSM lock time indicator with extended-resolution (ref [17] table 3.5-76) --*/
 static int to_msm_lock_ex(double lock)
 {
     int lock_ms = (int)(lock * 1000.0);
-    
+
     if (lock<0.0      ) return 0;
     if (lock<0.064    ) return lock_ms;
     if (lock<0.128    ) return (lock_ms+64       )/2;
@@ -167,8 +189,8 @@ static int to_msm_lock_ex(double lock)
     if (lock<67108.864) return (lock_ms+671088640)/1048576;
     return 704;
 }
-/* L1 code indicator gps -----------------------------------------------------*/
-static int to_code1_gps(unsigned char code)
+/* L1 code indicator GPS -----------------------------------------------------*/
+static int to_code1_gps(uint8_t code)
 {
     switch (code) {
         case CODE_L1C: return 0; /* L1 C/A */
@@ -179,8 +201,8 @@ static int to_code1_gps(unsigned char code)
     }
     return 0;
 }
-/* L2 code indicator gps -----------------------------------------------------*/
-static int to_code2_gps(unsigned char code)
+/* L2 code indicator GPS -----------------------------------------------------*/
+static int to_code2_gps(uint8_t code)
 {
     switch (code) {
         case CODE_L2C:
@@ -195,8 +217,8 @@ static int to_code2_gps(unsigned char code)
     }
     return 0;
 }
-/* L1 code indicator glonass -------------------------------------------------*/
-static int to_code1_glo(unsigned char code)
+/* L1 code indicator GLONASS -------------------------------------------------*/
+static int to_code1_glo(uint8_t code)
 {
     switch (code) {
         case CODE_L1C: return 0; /* L1 C/A */
@@ -204,8 +226,8 @@ static int to_code1_glo(unsigned char code)
     }
     return 0;
 }
-/* L2 code indicator glonass -------------------------------------------------*/
-static int to_code2_glo(unsigned char code)
+/* L2 code indicator GLONASS -------------------------------------------------*/
+static int to_code2_glo(uint8_t code)
 {
     switch (code) {
         case CODE_L2C: return 0; /* L2 C/A */
@@ -218,142 +240,120 @@ static double cp_pr(double cp, double pr_cyc)
 {
     return fmod(cp-pr_cyc+750.0,1500.0)-750.0;
 }
-/* generate obs field data gps -----------------------------------------------*/
+/* generate obs field data GPS -----------------------------------------------*/
 static void gen_obs_gps(rtcm_t *rtcm, const obsd_t *data, int *code1, int *pr1,
                         int *ppr1, int *lock1, int *amb, int *cnr1, int *code2,
-                        int *pr21, int *ppr2, int *lock2, int *cnr2, double tadj)
+                        int *pr21, int *ppr2, int *lock2, int *cnr2)
 {
     double lam1,lam2,pr1c=0.0,ppr;
-    double P0,L0,P1,L1;
     int lt1,lt2;
-    
+
     lam1=CLIGHT/FREQL1;
     lam2=CLIGHT/FREQL2;
     *pr1=*amb=0;
     if (ppr1) *ppr1=0xFFF80000; /* invalid values */
     if (pr21) *pr21=0xFFFFE000;
     if (ppr2) *ppr2=0xFFF80000;
-    
-    /* adjust P and L for consistency with time tag adjustment */
-    P0=L0=P1=L1=0;
-    if (data->P[0]!=0.0) P0=data->P[0]-tadj*CLIGHT;
-    if (data->L[0]!=0.0) L0=data->L[0]-tadj*FREQL1;
-    if (data->P[1]!=0.0) P1=data->P[1]-tadj*CLIGHT;
-    if (data->L[1]!=0.0) L1=data->L[1]-tadj*FREQL2;
 
-    /* L1 pseudorange */
-    if (P0!=0.0&&data->code[0]) {
-        *amb=(int)floor(P0/PRUNIT_GPS);
-        *pr1=ROUND((P0-*amb*PRUNIT_GPS)/0.02);
+    /* L1 peudorange */
+    if (data->P[0]!=0.0&&data->code[0]) {
+        *amb=(int)floor(data->P[0]/PRUNIT_GPS);
+        *pr1=ROUND((data->P[0]-*amb*PRUNIT_GPS)/0.02);
         pr1c=*pr1*0.02+*amb*PRUNIT_GPS;
     }
     /* L1 phaserange - L1 pseudorange */
-    if (P0!=0.0&&L0!=0.0&&data->code[0]) {
-        ppr=cp_pr(L0,pr1c/lam1);
+    if (data->P[0]!=0.0&&data->L[0]!=0.0&&data->code[0]) {
+        ppr=cp_pr(data->L[0],pr1c/lam1);
         if (ppr1) *ppr1=ROUND(ppr*lam1/0.0005);
     }
     /* L2 -L1 pseudorange */
-    if (P0!=0.0&&P1!=0.0&&data->code[0]&&data->code[1]&&
-        fabs(P1-pr1c)<=163.82) {
-        if (pr21) *pr21=ROUND((P1-pr1c)/0.02);
+    if (data->P[0]!=0.0&&data->P[1]!=0.0&&data->code[0]&&data->code[1]&&
+        fabs(data->P[1]-pr1c)<=163.82) {
+        if (pr21) *pr21=ROUND((data->P[1]-pr1c)/0.02);
     }
     /* L2 phaserange - L1 pseudorange */
-    if (P0!=0.0&&L1!=0.0&&data->code[0]&&data->code[1]) {
-        ppr=cp_pr(L1,pr1c/lam2);
+    if (data->P[0]!=0.0&&data->L[1]!=0.0&&data->code[0]&&data->code[1]) {
+        ppr=cp_pr(data->L[1],pr1c/lam2);
         if (ppr2) *ppr2=ROUND(ppr*lam2/0.0005);
     }
     lt1=locktime(data->time,rtcm->lltime[data->sat-1]  ,data->LLI[0]);
     lt2=locktime(data->time,rtcm->lltime[data->sat-1]+1,data->LLI[1]);
-    
+
     if (lock1) *lock1=to_lock(lt1);
     if (lock2) *lock2=to_lock(lt2);
-    if (cnr1 ) *cnr1=data->SNR[0];
-    if (cnr2 ) *cnr2=data->SNR[1];
+    if (cnr1 ) *cnr1=ROUND(data->SNR[0]/0.25);
+    if (cnr2 ) *cnr2=ROUND(data->SNR[1]/0.25);
     if (code1) *code1=to_code1_gps(data->code[0]);
     if (code2) *code2=to_code2_gps(data->code[1]);
 }
-/* generate obs field data glonass -------------------------------------------*/
+/* generate obs field data GLONASS -------------------------------------------*/
 static void gen_obs_glo(rtcm_t *rtcm, const obsd_t *data, int fcn, int *code1,
                         int *pr1, int *ppr1, int *lock1, int *amb, int *cnr1,
-                        int *code2, int *pr21, int *ppr2, int *lock2, int *cnr2,
-                        double tadj)
+                        int *code2, int *pr21, int *ppr2, int *lock2, int *cnr2)
 {
     double lam1=0.0,lam2=0.0,pr1c=0.0,ppr;
-    double P0,L0,P1,L1,freq1=0,freq2=0;
     int lt1,lt2;
-    
-    if (fcn>=0) {
-        freq1=FREQ1_GLO+DFRQ1_GLO*(fcn-7);
-        freq2=FREQ2_GLO+DFRQ2_GLO*(fcn-7);
-        lam1=CLIGHT/freq1;
-        lam2=CLIGHT/freq2;
+
+    if (fcn>=0) { /* fcn+7 */
+        lam1=CLIGHT/(FREQ1_GLO+DFRQ1_GLO*(fcn-7));
+        lam2=CLIGHT/(FREQ2_GLO+DFRQ2_GLO*(fcn-7));
     }
     *pr1=*amb=0;
     if (ppr1) *ppr1=0xFFF80000; /* invalid values */
     if (pr21) *pr21=0xFFFFE000;
     if (ppr2) *ppr2=0xFFF80000;
-    
-    /* adjust P and L for consistency with time tag adjustment */
-    P0=L0=P1=L1=0;
-    if (data->P[0]!=0.0) P0=data->P[0]-tadj*CLIGHT;
-    if (data->L[0]!=0.0) L0=data->L[0]-tadj*freq1;
-    if (data->P[1]!=0.0) P1=data->P[1]-tadj*CLIGHT;
-    if (data->L[1]!=0.0) L1=data->L[1]-tadj*freq2;
 
     /* L1 pseudorange */
-    if (P0!=0.0) {
-        *amb=(int)floor(P0/PRUNIT_GLO);
-        *pr1=ROUND((P0-*amb*PRUNIT_GLO)/0.02);
+    if (data->P[0]!=0.0) {
+        *amb=(int)floor(data->P[0]/PRUNIT_GLO);
+        *pr1=ROUND((data->P[0]-*amb*PRUNIT_GLO)/0.02);
         pr1c=*pr1*0.02+*amb*PRUNIT_GLO;
     }
     /* L1 phaserange - L1 pseudorange */
-    if (P0!=0.0&&L0!=0.0&&data->code[0]&&lam1>0.0) {
-        ppr=cp_pr(L0,pr1c/lam1);
+    if (data->P[0]!=0.0&&data->L[0]!=0.0&&data->code[0]&&lam1>0.0) {
+        ppr=cp_pr(data->L[0],pr1c/lam1);
         if (ppr1) *ppr1=ROUND(ppr*lam1/0.0005);
     }
     /* L2 -L1 pseudorange */
-    if (P0!=0.0&&P1!=0.0&&data->code[0]&&data->code[1]&&
-        fabs(P1-pr1c)<=163.82) {
-        if (pr21) *pr21=ROUND((P1-pr1c)/0.02);
+    if (data->P[0]!=0.0&&data->P[1]!=0.0&&data->code[0]&&data->code[1]&&
+        fabs(data->P[1]-pr1c)<=163.82) {
+        if (pr21) *pr21=ROUND((data->P[1]-pr1c)/0.02);
     }
     /* L2 phaserange - L1 pseudorange */
-    if (P0!=0.0&&L1!=0.0&&data->code[0]&&data->code[1]&&
+    if (data->P[0]!=0.0&&data->L[1]!=0.0&&data->code[0]&&data->code[1]&&
         lam2>0.0) {
-        ppr=cp_pr(L1,pr1c/lam2);
+        ppr=cp_pr(data->L[1],pr1c/lam2);
         if (ppr2) *ppr2=ROUND(ppr*lam2/0.0005);
     }
     lt1=locktime(data->time,rtcm->lltime[data->sat-1]  ,data->LLI[0]);
     lt2=locktime(data->time,rtcm->lltime[data->sat-1]+1,data->LLI[1]);
-    
+
     if (lock1) *lock1=to_lock(lt1);
     if (lock2) *lock2=to_lock(lt2);
-    if (cnr1 ) *cnr1=data->SNR[0];
-    if (cnr2 ) *cnr2=data->SNR[1];
+    if (cnr1 ) *cnr1=ROUND(data->SNR[0]/0.25);
+    if (cnr2 ) *cnr2=ROUND(data->SNR[1]/0.25);
     if (code1) *code1=to_code1_glo(data->code[0]);
     if (code2) *code2=to_code2_glo(data->code[1]);
 }
-/* encode rtcm header --------------------------------------------------------*/
-static int encode_head(int type, rtcm_t *rtcm, int sys, int sync, int nsat,
-                       double *tadj)
+/* encode RTCM header --------------------------------------------------------*/
+static int encode_head(int type, rtcm_t *rtcm, int sys, int sync, int nsat)
 {
     double tow;
     int i=24,week,epoch;
-    
+
     trace(4,"encode_head: type=%d sync=%d sys=%d nsat=%d\n",type,sync,sys,nsat);
-    
+
     setbitu(rtcm->buff,i,12,type       ); i+=12; /* message no */
     setbitu(rtcm->buff,i,12,rtcm->staid); i+=12; /* ref station id */
-    
+
     if (sys==SYS_GLO) {
         tow=time2gpst(timeadd(gpst2utc(rtcm->time),10800.0),&week);
         epoch=ROUND(fmod(tow,86400.0)/0.001);
-        *tadj=(fmod(tow,86400.0)/0.001-epoch)*0.001; /* time tag adjustment */
         setbitu(rtcm->buff,i,27,epoch); i+=27; /* glonass epoch time */
     }
     else {
         tow=time2gpst(rtcm->time,&week);
         epoch=ROUND(tow/0.001);
-        *tadj=(tow/0.001-epoch)*0.001; /* time tag adjustment */
         setbitu(rtcm->buff,i,30,epoch); i+=30; /* gps epoch time */
     }
     setbitu(rtcm->buff,i, 1,sync); i+= 1; /* synchronous gnss flag */
@@ -362,33 +362,34 @@ static int encode_head(int type, rtcm_t *rtcm, int sys, int sync, int nsat,
     setbitu(rtcm->buff,i, 3,0   ); i+= 3; /* smoothing interval */
     return i;
 }
-/* encode type 1001: basic L1-only gps rtk observables -----------------------*/
+/* encode type 1001: basic L1-only GPS RTK observables -----------------------*/
 static int encode_type1001(rtcm_t *rtcm, int sync)
 {
-    int i,j,nsat=0,sys,prn;
     int code1,pr1,ppr1,lock1,amb;
-    double tadj;
-    
+
     trace(3,"encode_type1001: sync=%d\n",sync);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sys=satsys(rtcm->obs.data[j].sat,&prn);
+
+    int nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sys = satsys(rtcm->obs.data[j].sat,NULL);
         if (!(sys&(SYS_GPS|SYS_SBS))) continue;
         nsat++;
     }
     /* encode header */
-    i=encode_head(1001,rtcm,SYS_GPS,sync,nsat,&tadj);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sys=satsys(rtcm->obs.data[j].sat,&prn);
+    int i = encode_head(1001,rtcm,SYS_GPS,sync,nsat);
+
+    nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int prn, sys = satsys(rtcm->obs.data[j].sat,&prn);
         if (!(sys&(SYS_GPS|SYS_SBS))) continue;
-        
+        nsat++;
+
         if (sys==SYS_SBS) prn-=80; /* 40-58: sbas 120-138 */
-        
+
         /* generate obs field data gps */
         gen_obs_gps(rtcm,rtcm->obs.data+j,&code1,&pr1,&ppr1,&lock1,&amb,NULL,
-                    NULL,NULL,NULL,NULL,NULL,tadj);
-        
+                    NULL,NULL,NULL,NULL,NULL);
+
         setbitu(rtcm->buff,i, 6,prn  ); i+= 6;
         setbitu(rtcm->buff,i, 1,code1); i+= 1;
         setbitu(rtcm->buff,i,24,pr1  ); i+=24;
@@ -398,33 +399,34 @@ static int encode_type1001(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1002: extended L1-only gps rtk observables --------------------*/
+/* encode type 1002: extended L1-only GPS RTK observables --------------------*/
 static int encode_type1002(rtcm_t *rtcm, int sync)
 {
-    int i,j,nsat=0,sys,prn;
     int code1,pr1,ppr1,lock1,amb,cnr1;
-    double tadj;
-    
+
     trace(3,"encode_type1002: sync=%d\n",sync);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sys=satsys(rtcm->obs.data[j].sat,&prn);
+
+    int nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sys = satsys(rtcm->obs.data[j].sat,NULL);
         if (!(sys&(SYS_GPS|SYS_SBS))) continue;
         nsat++;
     }
     /* encode header */
-    i=encode_head(1002,rtcm,SYS_GPS,sync,nsat,&tadj);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sys=satsys(rtcm->obs.data[j].sat,&prn);
+    int i = encode_head(1002,rtcm,SYS_GPS,sync,nsat);
+
+    nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int prn, sys = satsys(rtcm->obs.data[j].sat,&prn);
         if (!(sys&(SYS_GPS|SYS_SBS))) continue;
-        
+        nsat++;
+
         if (sys==SYS_SBS) prn-=80; /* 40-58: sbas 120-138 */
-        
+
         /* generate obs field data gps */
         gen_obs_gps(rtcm,rtcm->obs.data+j,&code1,&pr1,&ppr1,&lock1,&amb,&cnr1,
-                    NULL,NULL,NULL,NULL,NULL,tadj);
-        
+                    NULL,NULL,NULL,NULL,NULL);
+
         setbitu(rtcm->buff,i, 6,prn  ); i+= 6;
         setbitu(rtcm->buff,i, 1,code1); i+= 1;
         setbitu(rtcm->buff,i,24,pr1  ); i+=24;
@@ -436,33 +438,34 @@ static int encode_type1002(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1003: basic L1&L2 gps rtk observables -------------------------*/
+/* encode type 1003: basic L1&L2 GPS RTK observables -------------------------*/
 static int encode_type1003(rtcm_t *rtcm, int sync)
 {
-    int i,j,nsat=0,sys,prn;
     int code1,pr1,ppr1,lock1,amb,code2,pr21,ppr2,lock2;
-    double tadj;
-    
+
     trace(3,"encode_type1003: sync=%d\n",sync);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sys=satsys(rtcm->obs.data[j].sat,&prn);
+
+    int nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sys = satsys(rtcm->obs.data[j].sat,NULL);
         if (!(sys&(SYS_GPS|SYS_SBS))) continue;
         nsat++;
     }
     /* encode header */
-    i=encode_head(1003,rtcm,SYS_GPS,sync,nsat,&tadj);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sys=satsys(rtcm->obs.data[j].sat,&prn);
+    int i = encode_head(1003,rtcm,SYS_GPS,sync,nsat);
+
+    nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int prn, sys = satsys(rtcm->obs.data[j].sat,&prn);
         if (!(sys&(SYS_GPS|SYS_SBS))) continue;
-        
+        nsat++;
+
         if (sys==SYS_SBS) prn-=80; /* 40-58: sbas 120-138 */
-        
+
         /* generate obs field data gps */
         gen_obs_gps(rtcm,rtcm->obs.data+j,&code1,&pr1,&ppr1,&lock1,&amb,
-                    NULL,&code2,&pr21,&ppr2,&lock2,NULL,tadj);
-        
+                    NULL,&code2,&pr21,&ppr2,&lock2,NULL);
+
         setbitu(rtcm->buff,i, 6,prn  ); i+= 6;
         setbitu(rtcm->buff,i, 1,code1); i+= 1;
         setbitu(rtcm->buff,i,24,pr1  ); i+=24;
@@ -476,33 +479,34 @@ static int encode_type1003(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1004: extended L1&L2 gps rtk observables ----------------------*/
+/* encode type 1004: extended L1&L2 GPS RTK observables ----------------------*/
 static int encode_type1004(rtcm_t *rtcm, int sync)
 {
-    int i,j,nsat=0,sys,prn;
     int code1,pr1,ppr1,lock1,amb,cnr1,code2,pr21,ppr2,lock2,cnr2;
-    double tadj;
-    
+
     trace(3,"encode_type1004: sync=%d\n",sync);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sys=satsys(rtcm->obs.data[j].sat,&prn);
+
+    int nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sys = satsys(rtcm->obs.data[j].sat,NULL);
         if (!(sys&(SYS_GPS|SYS_SBS))) continue;
         nsat++;
     }
     /* encode header */
-    i=encode_head(1004,rtcm,SYS_GPS,sync,nsat,&tadj);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sys=satsys(rtcm->obs.data[j].sat,&prn);
+    int i = encode_head(1004,rtcm,SYS_GPS,sync,nsat);
+
+    nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int prn, sys = satsys(rtcm->obs.data[j].sat,&prn);
         if (!(sys&(SYS_GPS|SYS_SBS))) continue;
-        
+        nsat++;
+
         if (sys==SYS_SBS) prn-=80; /* 40-58: sbas 120-138 */
-        
+
         /* generate obs field data gps */
         gen_obs_gps(rtcm,rtcm->obs.data+j,&code1,&pr1,&ppr1,&lock1,&amb,
-                    &cnr1,&code2,&pr21,&ppr2,&lock2,&cnr2,tadj);
-        
+                    &cnr1,&code2,&pr21,&ppr2,&lock2,&cnr2);
+
         setbitu(rtcm->buff,i, 6,prn  ); i+= 6;
         setbitu(rtcm->buff,i, 1,code1); i+= 1;
         setbitu(rtcm->buff,i,24,pr1  ); i+=24;
@@ -519,20 +523,20 @@ static int encode_type1004(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1005: stationary rtk reference station arp --------------------*/
+/* encode type 1005: stationary RTK reference station ARP --------------------*/
 static int encode_type1005(rtcm_t *rtcm, int sync)
 {
     double *p=rtcm->sta.pos;
     int i=24;
-    
+
     trace(3,"encode_type1005: sync=%d\n",sync);
-    
+
     setbitu(rtcm->buff,i,12,1005       ); i+=12; /* message no */
     setbitu(rtcm->buff,i,12,rtcm->staid); i+=12; /* ref station id */
     setbitu(rtcm->buff,i, 6,0          ); i+= 6; /* itrf realization year */
     setbitu(rtcm->buff,i, 1,1          ); i+= 1; /* gps indicator */
     setbitu(rtcm->buff,i, 1,1          ); i+= 1; /* glonass indicator */
-    setbitu(rtcm->buff,i, 1,1          ); i+= 1; /* galileo indicator */
+    setbitu(rtcm->buff,i, 1,0          ); i+= 1; /* galileo indicator */
     setbitu(rtcm->buff,i, 1,0          ); i+= 1; /* ref station indicator */
     set38bits(rtcm->buff,i,p[0]/0.0001 ); i+=38; /* antenna ref point ecef-x */
     setbitu(rtcm->buff,i, 1,1          ); i+= 1; /* oscillator indicator */
@@ -543,14 +547,14 @@ static int encode_type1005(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1006: stationary rtk reference station arp with height --------*/
+/* encode type 1006: stationary RTK reference station ARP with height --------*/
 static int encode_type1006(rtcm_t *rtcm, int sync)
 {
     double *p=rtcm->sta.pos;
     int i=24,hgt=0;
-    
+
     trace(3,"encode_type1006: sync=%d\n",sync);
-    
+
     if (0.0<=rtcm->sta.hgt&&rtcm->sta.hgt<=6.5535) {
         hgt=ROUND(rtcm->sta.hgt/0.0001);
     }
@@ -578,13 +582,13 @@ static int encode_type1006(rtcm_t *rtcm, int sync)
 static int encode_type1007(rtcm_t *rtcm, int sync)
 {
     int i=24,j,antsetup=rtcm->sta.antsetup;
-    int n=MIN(strlen(rtcm->sta.antdes),31);
-    
+    int n=MIN((int)strlen(rtcm->sta.antdes),31);
+
     trace(3,"encode_type1007: sync=%d\n",sync);
-    
+
     setbitu(rtcm->buff,i,12,1007       ); i+=12; /* message no */
     setbitu(rtcm->buff,i,12,rtcm->staid); i+=12; /* ref station id */
-    
+
     /* antenna descriptor */
     setbitu(rtcm->buff,i,8,n); i+=8;
     for (j=0;j<n;j++) {
@@ -598,21 +602,21 @@ static int encode_type1007(rtcm_t *rtcm, int sync)
 static int encode_type1008(rtcm_t *rtcm, int sync)
 {
     int i=24,j,antsetup=rtcm->sta.antsetup;
-    int n=MIN(strlen(rtcm->sta.antdes),31);
-    int m=MIN(strlen(rtcm->sta.antsno),31);
-    
+    int n=MIN((int)strlen(rtcm->sta.antdes),31);
+    int m=MIN((int)strlen(rtcm->sta.antsno),31);
+
     trace(3,"encode_type1008: sync=%d\n",sync);
-    
+
     setbitu(rtcm->buff,i,12,1008       ); i+=12; /* message no */
     setbitu(rtcm->buff,i,12,rtcm->staid); i+=12; /* ref station id */
-    
+
     /* antenna descriptor */
     setbitu(rtcm->buff,i,8,n); i+=8;
     for (j=0;j<n;j++) {
         setbitu(rtcm->buff,i,8,rtcm->sta.antdes[j]); i+=8;
     }
     setbitu(rtcm->buff,i,8,antsetup); i+=8; /* antenna setup id */
-    
+
     /* antenna serial number */
     setbitu(rtcm->buff,i,8,m); i+=8;
     for (j=0;j<m;j++) {
@@ -621,34 +625,35 @@ static int encode_type1008(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1009: basic L1-only glonass rtk observables -------------------*/
+/* encode type 1009: basic L1-only GLONASS RTK observables -------------------*/
 static int encode_type1009(rtcm_t *rtcm, int sync)
 {
-    int i,j,nsat=0,sat,prn,fcn;
-    int code1,pr1,ppr1,lock1,amb;
-    double tadj;
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sat=rtcm->obs.data[j].sat;
-        if (satsys(sat,&prn)!=SYS_GLO) continue;
+    int nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sat = rtcm->obs.data[j].sat;
+        if (satsys(sat,NULL)!=SYS_GLO) continue;
+        if (fcn_glo(sat,rtcm) < 0) continue; /* fcn+7 */
         nsat++;
     }
     /* encode header */
-    i=encode_head(1009,rtcm,SYS_GLO,sync,nsat,&tadj);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sat=rtcm->obs.data[j].sat;
+    int i = encode_head(1009,rtcm,SYS_GLO,sync,nsat);
+
+    nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sat = rtcm->obs.data[j].sat, prn;
         if (satsys(sat,&prn)!=SYS_GLO) continue;
-        fcn=fcn_glo(sat,rtcm,j);
-        
+        int fcn = fcn_glo(sat,rtcm);
+        if (fcn < 0) continue; /* fcn+7 */
+        nsat++;
+
         /* generate obs field data glonass */
+        int code1,pr1,ppr1,lock1,amb;
         gen_obs_glo(rtcm,rtcm->obs.data+j,fcn,&code1,&pr1,&ppr1,&lock1,&amb,
-                    NULL,NULL,NULL,NULL,NULL,NULL,tadj);
-        
-        if (fcn<0) fcn=0;
+                    NULL,NULL,NULL,NULL,NULL,NULL);
+
         setbitu(rtcm->buff,i, 6,prn  ); i+= 6;
         setbitu(rtcm->buff,i, 1,code1); i+= 1;
-        setbitu(rtcm->buff,i, 5,fcn  ); i+= 5;
+        setbitu(rtcm->buff,i, 5,fcn  ); i+= 5; /* fcn+7 */
         setbitu(rtcm->buff,i,25,pr1  ); i+=25;
         setbits(rtcm->buff,i,20,ppr1 ); i+=20;
         setbitu(rtcm->buff,i, 7,lock1); i+= 7;
@@ -656,36 +661,37 @@ static int encode_type1009(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1010: extended L1-only glonass rtk observables ----------------*/
+/* encode type 1010: extended L1-only GLONASS RTK observables ----------------*/
 static int encode_type1010(rtcm_t *rtcm, int sync)
 {
-    int i,j,nsat=0,sat,prn,fcn;
-    int code1,pr1,ppr1,lock1,amb,cnr1;
-    double tadj;
-    
     trace(3,"encode_type1010: sync=%d\n",sync);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sat=rtcm->obs.data[j].sat;
-        if (satsys(sat,&prn)!=SYS_GLO) continue;
+
+    int nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sat = rtcm->obs.data[j].sat;
+        if (satsys(sat,NULL)!=SYS_GLO) continue;
+        if (fcn_glo(sat,rtcm) < 0) continue; /* fcn+7 */
         nsat++;
     }
     /* encode header */
-    i=encode_head(1010,rtcm,SYS_GLO,sync,nsat,&tadj);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sat=rtcm->obs.data[j].sat;
+    int i = encode_head(1010,rtcm,SYS_GLO,sync,nsat);
+
+    nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sat = rtcm->obs.data[j].sat, prn;
         if (satsys(sat,&prn)!=SYS_GLO) continue;
-        fcn=fcn_glo(sat,rtcm,j);
-        
+        int fcn = fcn_glo(sat,rtcm);
+        if (fcn < 0) continue; /* fcn+7 */
+        nsat++;
+
         /* generate obs field data glonass */
+        int code1,pr1,ppr1,lock1,amb,cnr1;
         gen_obs_glo(rtcm,rtcm->obs.data+j,fcn,&code1,&pr1,&ppr1,&lock1,&amb,
-                    &cnr1,NULL,NULL,NULL,NULL,NULL,tadj);
-        
-        if (fcn<0) fcn=0;
+                    &cnr1,NULL,NULL,NULL,NULL,NULL);
+
         setbitu(rtcm->buff,i, 6,prn  ); i+= 6;
         setbitu(rtcm->buff,i, 1,code1); i+= 1;
-        setbitu(rtcm->buff,i, 5,fcn  ); i+= 5;
+        setbitu(rtcm->buff,i, 5,fcn  ); i+= 5; /* fcn+7 */
         setbitu(rtcm->buff,i,25,pr1  ); i+=25;
         setbits(rtcm->buff,i,20,ppr1 ); i+=20;
         setbitu(rtcm->buff,i, 7,lock1); i+= 7;
@@ -695,36 +701,37 @@ static int encode_type1010(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1011: basic  L1&L2 glonass rtk observables --------------------*/
+/* encode type 1011: basic  L1&L2 GLONASS RTK observables --------------------*/
 static int encode_type1011(rtcm_t *rtcm, int sync)
 {
-    int i,j,nsat=0,sat,prn,fcn;
-    int code1,pr1,ppr1,lock1,amb,code2,pr21,ppr2,lock2;
-    double tadj;
-    
     trace(3,"encode_type1011: sync=%d\n",sync);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sat=rtcm->obs.data[j].sat;
-        if (satsys(sat,&prn)!=SYS_GLO) continue;
+
+    int nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sat = rtcm->obs.data[j].sat;
+        if (satsys(sat,NULL)!=SYS_GLO) continue;
+        if (fcn_glo(sat,rtcm)<0) continue; /* fcn+7 */
         nsat++;
     }
     /* encode header */
-    i=encode_head(1011,rtcm,SYS_GLO,sync,nsat,&tadj);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sat=rtcm->obs.data[j].sat;
+    int i = encode_head(1011,rtcm,SYS_GLO,sync,nsat);
+
+    nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sat = rtcm->obs.data[j].sat, prn;
         if (satsys(sat,&prn)!=SYS_GLO) continue;
-        fcn=fcn_glo(sat,rtcm,j);
-        
+        int fcn = fcn_glo(sat,rtcm);
+        if (fcn < 0) continue; /* fcn+7 */
+        nsat++;
+
         /* generate obs field data glonass */
+        int code1,pr1,ppr1,lock1,amb,code2,pr21,ppr2,lock2;
         gen_obs_glo(rtcm,rtcm->obs.data+j,fcn,&code1,&pr1,&ppr1,&lock1,&amb,
-                    NULL,&code2,&pr21,&ppr2,&lock2,NULL,tadj);
-        
-        if (fcn<0) fcn=0;
+                    NULL,&code2,&pr21,&ppr2,&lock2,NULL);
+
         setbitu(rtcm->buff,i, 6,prn  ); i+= 6;
         setbitu(rtcm->buff,i, 1,code1); i+= 1;
-        setbitu(rtcm->buff,i, 5,fcn  ); i+= 5;
+        setbitu(rtcm->buff,i, 5,fcn  ); i+= 5; /* fcn+7 */
         setbitu(rtcm->buff,i,25,pr1  ); i+=25;
         setbits(rtcm->buff,i,20,ppr1 ); i+=20;
         setbitu(rtcm->buff,i, 7,lock1); i+= 7;
@@ -736,36 +743,37 @@ static int encode_type1011(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1012: extended L1&L2 glonass rtk observables ------------------*/
+/* encode type 1012: extended L1&L2 GLONASS RTK observables ------------------*/
 static int encode_type1012(rtcm_t *rtcm, int sync)
 {
-    int i,j,nsat=0,sat,prn,fcn;
-    int code1,pr1,ppr1,lock1,amb,cnr1,code2,pr21,ppr2,lock2,cnr2;
-    double tadj;
-    
     trace(3,"encode_type1012: sync=%d\n",sync);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sat=rtcm->obs.data[j].sat;
-        if (satsys(sat,&prn)!=SYS_GLO) continue;
+
+    int nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sat = rtcm->obs.data[j].sat;
+        if (satsys(sat,NULL)!=SYS_GLO) continue;
+        if (fcn_glo(sat,rtcm)<0) continue;  /* fcn+7 */
         nsat++;
     }
     /* encode header */
-    i=encode_head(1012,rtcm,SYS_GLO,sync,nsat,&tadj);
-    
-    for (j=0;j<rtcm->obs.n&&nsat<MAXOBS;j++) {
-        sat=rtcm->obs.data[j].sat;
+    int i = encode_head(1012,rtcm,SYS_GLO,sync,nsat);
+
+    nsat = 0;
+    for (int j=0;j<rtcm->obs.n&&nsat<RTCMSATS;j++) {
+        int sat = rtcm->obs.data[j].sat, prn;
         if (satsys(sat,&prn)!=SYS_GLO) continue;
-        fcn=fcn_glo(sat,rtcm,j);
-        
+        int fcn = fcn_glo(sat,rtcm);
+        if (fcn < 0) continue; /* fcn+7 */
+        nsat++;
+
         /* generate obs field data glonass */
+        int code1,pr1,ppr1,lock1,amb,cnr1,code2,pr21,ppr2,lock2,cnr2;
         gen_obs_glo(rtcm,rtcm->obs.data+j,fcn,&code1,&pr1,&ppr1,&lock1,&amb,
-                    &cnr1,&code2,&pr21,&ppr2,&lock2,&cnr2,tadj);
-        
-        if (fcn<0) fcn=0;
+                    &cnr1,&code2,&pr21,&ppr2,&lock2,&cnr2);
+
         setbitu(rtcm->buff,i, 6,prn  ); i+= 6;
         setbitu(rtcm->buff,i, 1,code1); i+= 1;
-        setbitu(rtcm->buff,i, 5,fcn  ); i+= 5;
+        setbitu(rtcm->buff,i, 5,fcn  ); i+= 5; /* fcn+7 */
         setbitu(rtcm->buff,i,25,pr1  ); i+=25;
         setbits(rtcm->buff,i,20,ppr1 ); i+=20;
         setbitu(rtcm->buff,i, 7,lock1); i+= 7;
@@ -780,16 +788,16 @@ static int encode_type1012(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1019: gps ephemerides -----------------------------------------*/
+/* encode type 1019: GPS ephemerides -----------------------------------------*/
 static int encode_type1019(rtcm_t *rtcm, int sync)
 {
     eph_t *eph;
-    unsigned int sqrtA,e;
+    uint32_t sqrtA,e;
     int i=24,prn,week,toe,toc,i0,OMG0,omg,M0,deln,idot,OMGd,crs,crc;
     int cus,cuc,cis,cic,af0,af1,af2,tgd;
-    
+
     trace(3,"encode_type1019: sync=%d\n",sync);
-    
+
     if (satsys(rtcm->ephsat,&prn)!=SYS_GPS) return 0;
     eph=rtcm->nav.eph+rtcm->ephsat-1;
     if (eph->sat!=rtcm->ephsat) return 0;
@@ -815,7 +823,7 @@ static int encode_type1019(rtcm_t *rtcm, int sync)
     af1  =ROUND(eph->f1 /P2_43);
     af2  =ROUND(eph->f2 /P2_55);
     tgd  =ROUND(eph->tgd[0]/P2_31);
-    
+
     setbitu(rtcm->buff,i,12,1019     ); i+=12;
     setbitu(rtcm->buff,i, 6,prn      ); i+= 6;
     setbitu(rtcm->buff,i,10,week     ); i+=10;
@@ -846,11 +854,11 @@ static int encode_type1019(rtcm_t *rtcm, int sync)
     setbits(rtcm->buff,i, 8,tgd      ); i+= 8;
     setbitu(rtcm->buff,i, 6,eph->svh ); i+= 6;
     setbitu(rtcm->buff,i, 1,eph->flag); i+= 1;
-    setbitu(rtcm->buff,i, 1,eph->fit>0.0?0:1); i+=1;
+    setbitu(rtcm->buff,i, 1,eph->fit>4?1:0); i+=1;
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1020: glonass ephemerides -------------------------------------*/
+/* encode type 1020: GLONASS ephemerides -------------------------------------*/
 static int encode_type1020(rtcm_t *rtcm, int sync)
 {
     geph_t *geph;
@@ -858,31 +866,31 @@ static int encode_type1020(rtcm_t *rtcm, int sync)
     double ep[6];
     int i=24,j,prn,tk_h,tk_m,tk_s,tb,pos[3],vel[3],acc[3],gamn,taun,dtaun;
     int fcn,NT;
-    
+
     trace(3,"encode_type1020: sync=%d\n",sync);
-    
+
     if (satsys(rtcm->ephsat,&prn)!=SYS_GLO) return 0;
     geph=rtcm->nav.geph+prn-1;
     if (geph->sat!=rtcm->ephsat) return 0;
     fcn=geph->frq+7;
-    
+
     /* time of frame within day (utc(su) + 3 hr) */
     time=timeadd(gpst2utc(geph->tof),10800.0);
     time2epoch(time,ep);
     tk_h=(int)ep[3];
     tk_m=(int)ep[4];
     tk_s=ROUND(ep[5]/30.0);
-    
+
     /* # of days since jan 1 in leap year */
     ep[0]=floor(ep[0]/4.0)*4.0; ep[1]=ep[2]=1.0;
     ep[3]=ep[4]=ep[5]=0.0;
     NT=(int)floor(timediff(time,epoch2time(ep))/86400.+1.0);
-    
+
     /* index of time interval within day (utc(su) + 3 hr) */
     time=timeadd(gpst2utc(geph->toe),10800.0);
     time2epoch(time,ep);
     tb=ROUND((ep[3]*3600.0+ep[4]*60.0+ep[5])/900.0);
-    
+
     for (j=0;j<3;j++) {
         pos[j]=ROUND(geph->pos[j]/P2_11/1E3);
         vel[j]=ROUND(geph->vel[j]/P2_20/1E3);
@@ -891,16 +899,28 @@ static int encode_type1020(rtcm_t *rtcm, int sync)
     gamn =ROUND(geph->gamn /P2_40);
     taun =ROUND(geph->taun /P2_30);
     dtaun=ROUND(geph->dtaun/P2_30);
-    
+    int Bn = (geph->svh >> 0) & 1;
+    int Cn = (geph->svh >> 1) & 1;
+    int Cn_a = (geph->svh >> 2) & 1;
+    int ln = (geph->svh >> 2) & 1;
+    int M = (geph->flags >> 7) & 3;
+    int P4 = (geph->flags >> 6) & 1;
+    int P3 = (geph->flags >> 5) & 1;
+    int P2 = (geph->flags >> 4) & 1;
+    int P1 = (geph->flags >> 2) & 3;
+    int P = geph->flags & 3;
+
     setbitu(rtcm->buff,i,12,1020     ); i+=12;
     setbitu(rtcm->buff,i, 6,prn      ); i+= 6;
     setbitu(rtcm->buff,i, 5,fcn      ); i+= 5;
-    setbitu(rtcm->buff,i, 4,0        ); i+= 4; /* almanac health,P1 */
+    setbitu(rtcm->buff,i, 1,Cn       ); i+= 1;
+    setbitu(rtcm->buff,i, 1,Cn_a     ); i+= 1;
+    setbitu(rtcm->buff,i, 2,P1       ); i+= 2;
     setbitu(rtcm->buff,i, 5,tk_h     ); i+= 5;
     setbitu(rtcm->buff,i, 6,tk_m     ); i+= 6;
     setbitu(rtcm->buff,i, 1,tk_s     ); i+= 1;
-    setbitu(rtcm->buff,i, 1,geph->svh); i+= 1; /* Bn */
-    setbitu(rtcm->buff,i, 1,0        ); i+= 1; /* P2 */
+    setbitu(rtcm->buff,i, 1,Bn       ); i+= 1;
+    setbitu(rtcm->buff,i, 1,P2       ); i+= 1;
     setbitu(rtcm->buff,i, 7,tb       ); i+= 7;
     setbitg(rtcm->buff,i,24,vel[0]   ); i+=24;
     setbitg(rtcm->buff,i,27,pos[0]   ); i+=27;
@@ -911,22 +931,23 @@ static int encode_type1020(rtcm_t *rtcm, int sync)
     setbitg(rtcm->buff,i,24,vel[2]   ); i+=24;
     setbitg(rtcm->buff,i,27,pos[2]   ); i+=27;
     setbitg(rtcm->buff,i, 5,acc[2]   ); i+= 5;
-    setbitu(rtcm->buff,i, 1,0        ); i+= 1; /* P3 */
+    setbitu(rtcm->buff,i, 1,P3       ); i+= 1;
     setbitg(rtcm->buff,i,11,gamn     ); i+=11;
-    setbitu(rtcm->buff,i, 3,0        ); i+= 3; /* P,ln */
+    setbitu(rtcm->buff,i, 2,P        ); i+= 2;
+    setbitu(rtcm->buff,i, 1,ln       ); i+= 1;
     setbitg(rtcm->buff,i,22,taun     ); i+=22;
-    setbitu(rtcm->buff,i, 5,dtaun    ); i+= 5;
+    setbitg(rtcm->buff,i, 5,dtaun    ); i+= 5;
     setbitu(rtcm->buff,i, 5,geph->age); i+= 5; /* En */
-    setbitu(rtcm->buff,i, 1,0        ); i+= 1; /* P4 */
-    setbitu(rtcm->buff,i, 4,0        ); i+= 4; /* FT */
+    setbitu(rtcm->buff,i, 1,P4       ); i+= 1;
+    setbitu(rtcm->buff,i, 4,geph->sva); i+= 4;
     setbitu(rtcm->buff,i,11,NT       ); i+=11;
-    setbitu(rtcm->buff,i, 2,0        ); i+= 2; /* M */
-    setbitu(rtcm->buff,i, 1,0        ); i+= 1; /* flag for addtional data */
+    setbitu(rtcm->buff,i, 2,M        ); i+= 2;
+    setbitu(rtcm->buff,i, 1,0        ); i+= 1; /* flag for additional data */
     setbitu(rtcm->buff,i,11,0        ); i+=11; /* NA */
     setbitu(rtcm->buff,i,32,0        ); i+=32; /* tauc */
     setbitu(rtcm->buff,i, 5,0        ); i+= 5; /* N4 */
     setbitu(rtcm->buff,i,22,0        ); i+=22; /* taugps */
-    setbitu(rtcm->buff,i, 1,0        ); i+= 1; /* ln */
+    setbitu(rtcm->buff,i, 1,0        ); i+= 1; /* ln (fifth string) */
     setbitu(rtcm->buff,i, 7,0        ); i+= 7;
     rtcm->nbit=i;
     return 1;
@@ -935,23 +956,23 @@ static int encode_type1020(rtcm_t *rtcm, int sync)
 static int encode_type1033(rtcm_t *rtcm, int sync)
 {
     int i=24,j,antsetup=rtcm->sta.antsetup;
-    int n=MIN(strlen(rtcm->sta.antdes ),31);
-    int m=MIN(strlen(rtcm->sta.antsno ),31);
-    int I=MIN(strlen(rtcm->sta.rectype),31);
-    int J=MIN(strlen(rtcm->sta.recver ),31);
-    int K=MIN(strlen(rtcm->sta.recsno ),31);
-    
+    int n=MIN((int)strlen(rtcm->sta.antdes ),31);
+    int m=MIN((int)strlen(rtcm->sta.antsno ),31);
+    int I=MIN((int)strlen(rtcm->sta.rectype),31);
+    int J=MIN((int)strlen(rtcm->sta.recver ),31);
+    int K=MIN((int)strlen(rtcm->sta.recsno ),31);
+
     trace(3,"encode_type1033: sync=%d\n",sync);
-    
+
     setbitu(rtcm->buff,i,12,1033       ); i+=12;
     setbitu(rtcm->buff,i,12,rtcm->staid); i+=12;
-    
+
     setbitu(rtcm->buff,i,8,n); i+= 8;
     for (j=0;j<n;j++) {
         setbitu(rtcm->buff,i,8,rtcm->sta.antdes[j]); i+=8;
     }
     setbitu(rtcm->buff,i,8,antsetup); i+= 8;
-    
+
     setbitu(rtcm->buff,i,8,m); i+= 8;
     for (j=0;j<m;j++) {
         setbitu(rtcm->buff,i,8,rtcm->sta.antsno[j]); i+=8;
@@ -971,16 +992,82 @@ static int encode_type1033(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1044: qzss ephemerides (ref [15]) -----------------------------*/
+/* encode type 1041: NavIC/IRNSS ephemerides ---------------------------------*/
+static int encode_type1041(rtcm_t *rtcm, int sync)
+{
+    eph_t *eph;
+    uint32_t sqrtA,e;
+    int i=24,prn,week,toe,toc,i0,OMG0,omg,M0,deln,idot,OMGd,crs,crc;
+    int cus,cuc,cis,cic,af0,af1,af2,tgd;
+
+    trace(3,"encode_type1041: sync=%d\n",sync);
+
+    if (satsys(rtcm->ephsat,&prn)!=SYS_IRN) return 0;
+    eph=rtcm->nav.eph+rtcm->ephsat-1;
+    if (eph->sat!=rtcm->ephsat) return 0;
+    week=eph->week%1024;
+    toe  =ROUND(eph->toes/16.0);
+    toc  =ROUND(time2gpst(eph->toc,NULL)/16.0);
+    sqrtA=ROUND_U(sqrt(eph->A)/P2_19);
+    e    =ROUND_U(eph->e/P2_33);
+    i0   =ROUND(eph->i0  /P2_31/SC2RAD);
+    OMG0 =ROUND(eph->OMG0/P2_31/SC2RAD);
+    omg  =ROUND(eph->omg /P2_31/SC2RAD);
+    M0   =ROUND(eph->M0  /P2_31/SC2RAD);
+    deln =ROUND(eph->deln/P2_41/SC2RAD);
+    idot =ROUND(eph->idot/P2_43/SC2RAD);
+    OMGd =ROUND(eph->OMGd/P2_41/SC2RAD);
+    crs  =ROUND(eph->crs/0.0625);
+    crc  =ROUND(eph->crc/0.0625);
+    cus  =ROUND(eph->cus/P2_28);
+    cuc  =ROUND(eph->cuc/P2_28);
+    cis  =ROUND(eph->cis/P2_28);
+    cic  =ROUND(eph->cic/P2_28);
+    af0  =ROUND(eph->f0 /P2_31);
+    af1  =ROUND(eph->f1 /P2_43);
+    af2  =ROUND(eph->f2 /P2_55);
+    tgd  =ROUND(eph->tgd[0]/P2_31);
+
+    setbitu(rtcm->buff,i,12,1041     ); i+=12;
+    setbitu(rtcm->buff,i, 6,prn      ); i+= 6;
+    setbitu(rtcm->buff,i,10,week     ); i+=10;
+    setbits(rtcm->buff,i,22,af0      ); i+=22;
+    setbits(rtcm->buff,i,16,af1      ); i+=16;
+    setbits(rtcm->buff,i, 8,af2      ); i+= 8;
+    setbitu(rtcm->buff,i, 4,eph->sva ); i+= 4;
+    setbitu(rtcm->buff,i,16,toc      ); i+=16;
+    setbits(rtcm->buff,i, 8,tgd      ); i+= 8;
+    setbits(rtcm->buff,i,22,deln     ); i+=22;
+    setbitu(rtcm->buff,i, 8,eph->iode); i+= 8+10; /* IODEC */
+    setbitu(rtcm->buff,i, 2,eph->svh ); i+= 2; /* L5+Sflag */
+    setbits(rtcm->buff,i,15,cuc      ); i+=15;
+    setbits(rtcm->buff,i,15,cus      ); i+=15;
+    setbits(rtcm->buff,i,15,cic      ); i+=15;
+    setbits(rtcm->buff,i,15,cis      ); i+=15;
+    setbits(rtcm->buff,i,15,crc      ); i+=15;
+    setbits(rtcm->buff,i,15,crs      ); i+=15;
+    setbits(rtcm->buff,i,14,idot     ); i+=14;
+    setbits(rtcm->buff,i,32,M0       ); i+=32;
+    setbitu(rtcm->buff,i,16,toe      ); i+=16;
+    setbitu(rtcm->buff,i,32,e        ); i+=32;
+    setbitu(rtcm->buff,i,32,sqrtA    ); i+=32;
+    setbits(rtcm->buff,i,32,OMG0     ); i+=32;
+    setbits(rtcm->buff,i,32,omg      ); i+=32;
+    setbits(rtcm->buff,i,22,OMGd     ); i+=22;
+    setbits(rtcm->buff,i,32,i0       ); i+=32+4;
+    rtcm->nbit=i;
+    return 1;
+}
+/* encode type 1044: QZSS ephemerides ----------------------------------------*/
 static int encode_type1044(rtcm_t *rtcm, int sync)
 {
     eph_t *eph;
-    unsigned int sqrtA,e;
+    uint32_t sqrtA,e;
     int i=24,prn,week,toe,toc,i0,OMG0,omg,M0,deln,idot,OMGd,crs,crc;
     int cus,cuc,cis,cic,af0,af1,af2,tgd;
-    
+
     trace(3,"encode_type1044: sync=%d\n",sync);
-    
+
     if (satsys(rtcm->ephsat,&prn)!=SYS_QZS) return 0;
     eph=rtcm->nav.eph+rtcm->ephsat-1;
     if (eph->sat!=rtcm->ephsat) return 0;
@@ -1006,7 +1093,7 @@ static int encode_type1044(rtcm_t *rtcm, int sync)
     af1  =ROUND(eph->f1 /P2_43);
     af2  =ROUND(eph->f2 /P2_55);
     tgd  =ROUND(eph->tgd[0]/P2_31);
-    
+
     setbitu(rtcm->buff,i,12,1044     ); i+=12;
     setbitu(rtcm->buff,i, 4,prn-192  ); i+= 4;
     setbitu(rtcm->buff,i,16,toc      ); i+=16;
@@ -1036,22 +1123,22 @@ static int encode_type1044(rtcm_t *rtcm, int sync)
     setbitu(rtcm->buff,i, 6,eph->svh ); i+= 6;
     setbits(rtcm->buff,i, 8,tgd      ); i+= 8;
     setbitu(rtcm->buff,i,10,eph->iodc); i+=10;
-    setbitu(rtcm->buff,i, 1,eph->fit==2.0?0:1); i+=1;
+    setbitu(rtcm->buff,i, 1,eph->fit>2?1:0); i+=1;
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1045: galileo F/NAV satellite ephemerides (ref [15]) ----------*/
+/* encode type 1045: Galileo F/NAV satellite ephemerides ---------------------*/
 static int encode_type1045(rtcm_t *rtcm, int sync)
 {
     eph_t *eph;
-    unsigned int sqrtA,e;
+    uint32_t sqrtA,e;
     int i=24,prn,week,toe,toc,i0,OMG0,omg,M0,deln,idot,OMGd,crs,crc;
     int cus,cuc,cis,cic,af0,af1,af2,bgd1,bgd2,oshs,osdvs;
-    
+
     trace(3,"encode_type1045: sync=%d\n",sync);
-    
+
     if (satsys(rtcm->ephsat,&prn)!=SYS_GAL) return 0;
-    eph=rtcm->nav.eph+rtcm->ephsat-1;
+    eph=rtcm->nav.eph+rtcm->ephsat-1+MAXSAT; /* F/NAV */
     if (eph->sat!=rtcm->ephsat) return 0;
     week=(eph->week-1024)%4096; /* gst-week = gal-week - 1024 */
     toe  =ROUND(eph->toes/60.0);
@@ -1110,18 +1197,18 @@ static int encode_type1045(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1046: galileo I/NAV satellite ephemerides ---------------------*/
+/* encode type 1046: Galileo I/NAV satellite ephemerides ---------------------*/
 static int encode_type1046(rtcm_t *rtcm, int sync)
 {
     eph_t *eph;
-    unsigned int sqrtA,e;
+    uint32_t sqrtA,e;
     int i=24,prn,week,toe,toc,i0,OMG0,omg,M0,deln,idot,OMGd,crs,crc;
     int cus,cuc,cis,cic,af0,af1,af2,bgd1,bgd2,oshs1,osdvs1,oshs2,osdvs2;
-    
+
     trace(3,"encode_type1046: sync=%d\n",sync);
-    
+
     if (satsys(rtcm->ephsat,&prn)!=SYS_GAL) return 0;
-    eph=rtcm->nav.eph+rtcm->ephsat-1;
+    eph=rtcm->nav.eph+rtcm->ephsat-1; /* I/NAV */
     if (eph->sat!=rtcm->ephsat) return 0;
     week=(eph->week-1024)%4096; /* gst-week = gal-week - 1024 */
     toe  =ROUND(eph->toes/60.0);
@@ -1184,16 +1271,16 @@ static int encode_type1046(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 1042: beidou ephemerides --------------------------------------*/
+/* encode type 1042: Beidou ephemerides --------------------------------------*/
 static int encode_type1042(rtcm_t *rtcm, int sync)
 {
     eph_t *eph;
-    unsigned int sqrtA,e;
+    uint32_t sqrtA,e;
     int i=24,prn,week,toe,toc,i0,OMG0,omg,M0,deln,idot,OMGd,crs,crc;
     int cus,cuc,cis,cic,af0,af1,af2,tgd1,tgd2;
-    
+
     trace(3,"encode_type1042: sync=%d\n",sync);
-    
+
     if (satsys(rtcm->ephsat,&prn)!=SYS_CMP) return 0;
     eph=rtcm->nav.eph+rtcm->ephsat-1;
     if (eph->sat!=rtcm->ephsat) return 0;
@@ -1220,7 +1307,7 @@ static int encode_type1042(rtcm_t *rtcm, int sync)
     af2  =ROUND(eph->f2 /P2_66);
     tgd1 =ROUND(eph->tgd[0]/1E-10);
     tgd2 =ROUND(eph->tgd[1]/1E-10);
-    
+
     setbitu(rtcm->buff,i,12,1042     ); i+=12;
     setbitu(rtcm->buff,i, 6,prn      ); i+= 6;
     setbitu(rtcm->buff,i,13,week     ); i+=13;
@@ -1253,16 +1340,16 @@ static int encode_type1042(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode type 63: beidou ephemerides (RTCM draft) ---------------------------*/
+/* encode type 63: Beidou ephemerides (RTCM draft) ---------------------------*/
 static int encode_type63(rtcm_t *rtcm, int sync)
 {
     eph_t *eph;
-    unsigned int sqrtA,e;
+    uint32_t sqrtA,e;
     int i=24,prn,week,toe,toc,i0,OMG0,omg,M0,deln,idot,OMGd,crs,crc;
     int cus,cuc,cis,cic,af0,af1,af2,tgd1,tgd2;
-    
+
     trace(3,"encode_type63: sync=%d\n",sync);
-    
+
     if (satsys(rtcm->ephsat,&prn)!=SYS_CMP) return 0;
     eph=rtcm->nav.eph+rtcm->ephsat-1;
     if (eph->sat!=rtcm->ephsat) return 0;
@@ -1289,7 +1376,7 @@ static int encode_type63(rtcm_t *rtcm, int sync)
     af2  =ROUND(eph->f2 /P2_66);
     tgd1 =ROUND(eph->tgd[0]/1E-10);
     tgd2 =ROUND(eph->tgd[1]/1E-10);
-    
+
     setbitu(rtcm->buff,i,12,63       ); i+=12;
     setbitu(rtcm->buff,i, 6,prn      ); i+= 6;
     setbitu(rtcm->buff,i,13,week     ); i+=13;
@@ -1322,54 +1409,67 @@ static int encode_type63(rtcm_t *rtcm, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode ssr header ---------------------------------------------------------*/
-static int encode_ssr_head(int type, rtcm_t *rtcm, int sys, int nsat, int sync,
-                           int iod, double udint, int refd, int provid,
-                           int solid)
+/* encode SSR header ---------------------------------------------------------*/
+static int encode_ssr_head(int type, rtcm_t *rtcm, int sys, int subtype,
+                           int nsat, int sync, int iod, double udint, int refd,
+                           int provid, int solid)
 {
     double tow;
     int i=24,msgno,epoch,week,udi,ns;
-    
-    trace(4,"encode_ssr_head: type=%d sys=%d nsat=%d sync=%d iod=%d udint=%.0f\n",
-          type,sys,nsat,sync,iod,udint);
-    
-    ns=sys==SYS_QZS?4:6;
-    
+
+    trace(4,"encode_ssr_head: type=%d sys=%d subtype=%d nsat=%d sync=%d iod=%d "
+          "udint=%.0f\n",type,sys,subtype,nsat,sync,iod,udint);
+
+    if (subtype==0) { /* RTCM SSR */
+        ns=(sys==SYS_QZS)?4:6;
     switch (sys) {
         case SYS_GPS: msgno=(type==7)?11:1056+type; break;
         case SYS_GLO: msgno=(type==7)? 0:1062+type; break;
-        case SYS_GAL: msgno=(type==7)?12:1239+type; break;
-        case SYS_QZS: msgno=(type==7)?13:1245+type; break;
-        case SYS_CMP: msgno=(type==7)?14:1257+type; break;
-        case SYS_SBS: msgno=(type==7)? 0:1251+type; break;
+            case SYS_GAL: msgno=(type==7)?12:1239+type; break; /* draft */
+            case SYS_QZS: msgno=(type==7)?13:1245+type; break; /* draft */
+            case SYS_CMP: msgno=(type==7)?14:1257+type; break; /* draft */
+            case SYS_SBS: msgno=(type==7)? 0:1251+type; break; /* draft */
         default: return 0;
     }
     if (msgno==0) {
         return 0;
     }
-    setbitu(rtcm->buff,i,12,msgno    ); i+=12; /* message number */
-    
+        setbitu(rtcm->buff,i,12,msgno); i+=12; /* message type */
+
     if (sys==SYS_GLO) {
         tow=time2gpst(timeadd(gpst2utc(rtcm->time),10800.0),&week);
-        epoch=ROUND(fmod(tow,86400.0));
-        setbitu(rtcm->buff,i,17,epoch); i+=17; /* glonass epoch time */
+            epoch=ROUND(tow)%86400;
+            setbitu(rtcm->buff,i,17,epoch); i+=17; /* GLONASS epoch time */
     }
     else {
         tow=time2gpst(rtcm->time,&week);
-        epoch=ROUND(tow);
-        setbitu(rtcm->buff,i,20,epoch); i+=20; /* gps epoch time */
+            epoch=ROUND(tow)%604800;
+            setbitu(rtcm->buff,i,20,epoch); i+=20; /* GPS epoch time */
+        }
+    }
+    else { /* IGS SSR */
+        ns=6;
+        tow=time2gpst(rtcm->time,&week);
+        epoch=ROUND(tow)%604800;
+        setbitu(rtcm->buff,i,12,4076   ); i+=12; /* message type */
+        setbitu(rtcm->buff,i, 3,1      ); i+= 3; /* version */
+        setbitu(rtcm->buff,i, 8,subtype); i+= 8; /* subtype */
+        setbitu(rtcm->buff,i,20,epoch  ); i+=20; /* SSR epoch time */
     }
     for (udi=0;udi<15;udi++) {
         if (ssrudint[udi]>=udint) break;
     }
     setbitu(rtcm->buff,i, 4,udi    ); i+= 4; /* update interval */
     setbitu(rtcm->buff,i, 1,sync   ); i+= 1; /* multiple message indicator */
-    if (type==1||type==4) {
+    if (subtype==0&&(type==1||type==4)) {
         setbitu(rtcm->buff,i,1,refd); i+= 1; /* satellite ref datum */
     }
-    setbitu(rtcm->buff,i, 4,iod    ); i+= 4; /* iod ssr */
-    setbitu(rtcm->buff,i,16,provid ); i+=16; /* provider id */
-    setbitu(rtcm->buff,i, 4,solid  ); i+= 4; /* solution id */
+    setbitu(rtcm->buff,i, 4,iod    ); i+= 4; /* IOD SSR */
+    setbitu(rtcm->buff,i,16,provid ); i+=16; /* provider ID */
+    setbitu(rtcm->buff,i, 4,solid  ); i+= 4; /* solution ID */
+    if (subtype>0&&(type==1||type==4)) {
+        setbitu(rtcm->buff,i,1,refd); i+= 1; /* global/regional CRS indicator */
+    }
     if (type==7) {
         setbitu(rtcm->buff,i,1,0); i+=1; /* dispersive bias consistency ind */
         setbitu(rtcm->buff,i,1,0); i+=1; /* MW consistency indicator */
@@ -1377,39 +1477,41 @@ static int encode_ssr_head(int type, rtcm_t *rtcm, int sys, int nsat, int sync,
     setbitu(rtcm->buff,i,ns,nsat   ); i+=ns; /* no of satellites */
     return i;
 }
-/* ssr signal and tracking mode ids ------------------------------------------*/
-static  const int codes_gps[]={
-    CODE_L1C,CODE_L1P,CODE_L1W,CODE_L1Y,CODE_L1M,CODE_L2C,CODE_L2D,CODE_L2S,
-    CODE_L2L,CODE_L2X,CODE_L2P,CODE_L2W,CODE_L2Y,CODE_L2M,CODE_L5I,CODE_L5Q,
-    CODE_L5X
+/* SSR signal and tracking mode IDs ------------------------------------------*/
+static  const int codes_gps[32]={
+    CODE_L1C,CODE_L1P,CODE_L1W,CODE_L1S,CODE_L1L,CODE_L2C,CODE_L2D,CODE_L2S,
+    CODE_L2L,CODE_L2X,CODE_L2P,CODE_L2W,       0,       0,CODE_L5I,CODE_L5Q
 };
-static const int codes_glo[]={
-    CODE_L1C,CODE_L1P,CODE_L2C,CODE_L2P
+static const int codes_glo[32]={
+    CODE_L1C,CODE_L1P,CODE_L2C,CODE_L2P,CODE_L4A,CODE_L4B,CODE_L6A,CODE_L6B,
+    CODE_L3I,CODE_L3Q
 };
-static const int codes_gal[]={
-    CODE_L1A,CODE_L1B,CODE_L1C,CODE_L1X,CODE_L1Z,CODE_L5I,CODE_L5Q,CODE_L5X,
-    CODE_L7I,CODE_L7Q,CODE_L7X,CODE_L8I,CODE_L8Q,CODE_L8X,CODE_L6A,CODE_L6B,
-    CODE_L6C,CODE_L6X,CODE_L6Z
+static const int codes_gal[32]={
+    CODE_L1A,CODE_L1B,CODE_L1C,       0,       0,CODE_L5I,CODE_L5Q,       0,
+    CODE_L7I,CODE_L7Q,       0,CODE_L8I,CODE_L8Q,       0,CODE_L6A,CODE_L6B,
+    CODE_L6C
 };
-static const int codes_qzs[]={
-    CODE_L1C,CODE_L1S,CODE_L1L,CODE_L2S,CODE_L2L,CODE_L2X,CODE_L5I,CODE_L5Q,
-    CODE_L5X,CODE_L6S,CODE_L6L,CODE_L6X,CODE_L1X
+static const int codes_qzs[32]={
+    CODE_L1C,CODE_L1S,CODE_L1L,CODE_L2S,CODE_L2L,       0,CODE_L5I,CODE_L5Q,
+           0,CODE_L6S,CODE_L6L,       0,       0,       0,       0,       0,
+           0,CODE_L6E
 };
-static const int codes_bds[]={
-    CODE_L1I,CODE_L1Q,CODE_L1X,CODE_L2I,CODE_L2Q,CODE_L2X,
-    CODE_L7I,CODE_L7Q,CODE_L7X,CODE_L6I,CODE_L6Q,CODE_L6X
+static const int codes_bds[32]={
+    CODE_L2I,CODE_L2Q,       0,CODE_L6I,CODE_L6Q,       0,CODE_L7I,CODE_L7Q,
+           0,CODE_L1D,CODE_L1P,       0,CODE_L5D,CODE_L5P,       0,CODE_L1A,
+           0,       0,CODE_L6A
 };
-static const int codes_sbs[]={
-    CODE_L1C,CODE_L5I,CODE_L5Q,CODE_L5X
+static const int codes_sbs[32]={
+    CODE_L1C,CODE_L5I,CODE_L5Q
 };
-/* encode ssr 1: orbit corrections -------------------------------------------*/
-static int encode_ssr1(rtcm_t *rtcm, int sys, int sync)
+/* encode SSR 1: orbit corrections -------------------------------------------*/
+static int encode_ssr1(rtcm_t *rtcm, int sys, int subtype, int sync)
 {
     double udint=0.0;
     int i,j,iod=0,nsat,prn,iode,iodcrc,refd=0,np,ni,nj,offp,deph[3],ddeph[3];
-    
-    trace(3,"encode_ssr1: sys=%d sync=%d\n",sys,sync);
-    
+
+    trace(3,"encode_ssr1: sys=%d subtype=%d sync=%d\n",sys,subtype,sync);
+
     switch (sys) {
         case SYS_GPS: np=6; ni= 8; nj= 0; offp=  0; break;
         case SYS_GLO: np=5; ni= 8; nj= 0; offp=  0; break;
@@ -1419,6 +1521,11 @@ static int encode_ssr1(rtcm_t *rtcm, int sys, int sync)
         case SYS_SBS: np=6; ni= 9; nj=24; offp=120; break;
         default: return 0;
     }
+    if (subtype>0) { /* IGS SSR */
+        np=6; ni=8; nj=0;
+        if      (sys==SYS_CMP) offp=0;
+        else if (sys==SYS_SBS) offp=119;
+    }
     /* number of satellites */
     for (j=nsat=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
@@ -1427,25 +1534,28 @@ static int encode_ssr1(rtcm_t *rtcm, int sys, int sync)
         iod  =rtcm->ssr[j].iod[0];
         refd =rtcm->ssr[j].refd;
     }
-    /* encode ssr header */
-    i=encode_ssr_head(1,rtcm,sys,nsat,sync,iod,udint,refd,0,0);
-    
+    /* encode SSR header */
+    i=encode_ssr_head(1,rtcm,sys,subtype,nsat,sync,iod,udint,refd,0,0);
+
     for (j=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
-        
-        iode=rtcm->ssr[j].iode;      /* sbas/bds: toe/t0 modulo */
-        iodcrc=rtcm->ssr[j].iodcrc;  /* sbas/bds: iod crc */
-        
+
+        iode=rtcm->ssr[j].iode;      /* SBAS/BDS: toe/t0 modulo */
+        iodcrc=rtcm->ssr[j].iodcrc;  /* SBAS/BDS: IOD CRC */
+
+        if (subtype>0) { /* IGS SSR */
+            iode&=0xFF;
+        }
         deph [0]=ROUND(rtcm->ssr[j].deph [0]/1E-4);
         deph [1]=ROUND(rtcm->ssr[j].deph [1]/4E-4);
         deph [2]=ROUND(rtcm->ssr[j].deph [2]/4E-4);
         ddeph[0]=ROUND(rtcm->ssr[j].ddeph[0]/1E-6);
         ddeph[1]=ROUND(rtcm->ssr[j].ddeph[1]/4E-6);
         ddeph[2]=ROUND(rtcm->ssr[j].ddeph[2]/4E-6);
-        
-        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite id */
-        setbitu(rtcm->buff,i,ni,iode    ); i+=ni; /* iode */
-        setbitu(rtcm->buff,i,nj,iodcrc  ); i+=nj; /* iodcrc */
+
+        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite ID */
+        setbitu(rtcm->buff,i,ni,iode    ); i+=ni; /* IODE */
+        setbitu(rtcm->buff,i,nj,iodcrc  ); i+=nj; /* IODCRC */
         setbits(rtcm->buff,i,22,deph [0]); i+=22; /* delta radial */
         setbits(rtcm->buff,i,20,deph [1]); i+=20; /* delta along-track */
         setbits(rtcm->buff,i,20,deph [2]); i+=20; /* delta cross-track */
@@ -1456,14 +1566,14 @@ static int encode_ssr1(rtcm_t *rtcm, int sys, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode ssr 2: clock corrections -------------------------------------------*/
-static int encode_ssr2(rtcm_t *rtcm, int sys, int sync)
+/* encode SSR 2: clock corrections -------------------------------------------*/
+static int encode_ssr2(rtcm_t *rtcm, int sys, int subtype, int sync)
 {
     double udint=0.0;
-    int i,j,iod=0,nsat,prn,np,offp,iode,dclk[3];
-    
-    trace(3,"encode_ssr2: sys=%d sync=%d\n",sys,sync);
-    
+    int i,j,iod=0,nsat,prn,np,offp,dclk[3];
+
+    trace(3,"encode_ssr2: sys=%d subtype=%d sync=%d\n",sys,subtype,sync);
+
     switch (sys) {
         case SYS_GPS: np=6; offp=  0; break;
         case SYS_GLO: np=5; offp=  0; break;
@@ -1473,6 +1583,11 @@ static int encode_ssr2(rtcm_t *rtcm, int sys, int sync)
         case SYS_SBS: np=6; offp=120; break;
         default: return 0;
     }
+    if (subtype>0) { /* IGS SSR */
+        np=6;
+        if      (sys==SYS_CMP) offp=0;
+        else if (sys==SYS_SBS) offp=119;
+    }
     /* number of satellites */
     for (j=nsat=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
@@ -1480,44 +1595,47 @@ static int encode_ssr2(rtcm_t *rtcm, int sys, int sync)
         udint=rtcm->ssr[j].udi[1];
         iod  =rtcm->ssr[j].iod[1];
     }
-    /* encode ssr header */
-    i=encode_ssr_head(2,rtcm,sys,nsat,sync,iod,udint,0,0,0);
-    
+    /* encode SSR header */
+    i=encode_ssr_head(2,rtcm,sys,subtype,nsat,sync,iod,udint,0,0,0);
+
     for (j=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
-        
-        iode=rtcm->ssr[j].iode;
-        
+
         dclk[0]=ROUND(rtcm->ssr[j].dclk[0]/1E-4);
         dclk[1]=ROUND(rtcm->ssr[j].dclk[1]/1E-6);
-        dclk[2]=ROUND(rtcm->ssr[j].dclk[2]/1E-8);
-        
-        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite id */
-        setbits(rtcm->buff,i,22,dclk[0] ); i+=22; /* delta clock c0 */
-        setbits(rtcm->buff,i,21,dclk[1] ); i+=21; /* delta clock c1 */
-        setbits(rtcm->buff,i,27,dclk[2] ); i+=27; /* delta clock c2 */
+        dclk[2]=ROUND(rtcm->ssr[j].dclk[2]/2E-8);
+
+        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite ID */
+        setbits(rtcm->buff,i,22,dclk[0] ); i+=22; /* delta clock C0 */
+        setbits(rtcm->buff,i,21,dclk[1] ); i+=21; /* delta clock C1 */
+        setbits(rtcm->buff,i,27,dclk[2] ); i+=27; /* delta clock C2 */
     }
     rtcm->nbit=i;
     return 1;
 }
-/* encode ssr 3: satellite code biases ---------------------------------------*/
-static int encode_ssr3(rtcm_t *rtcm, int sys, int sync)
+/* encode SSR 3: satellite code biases ---------------------------------------*/
+static int encode_ssr3(rtcm_t *rtcm, int sys, int subtype, int sync)
 {
     const int *codes;
     double udint=0.0;
-    int i,j,k,iod=0,nsat,prn,nbias,np,offp,ncode;
+    int i,j,k,iod=0,nsat,prn,nbias,np,offp;
     int code[MAXCODE],bias[MAXCODE];
-    
-    trace(3,"encode_ssr3: sys=%d sync=%d\n",sys,sync);
-    
+
+    trace(3,"encode_ssr3: sys=%d subtype=%d sync=%d\n",sys,subtype,sync);
+
     switch (sys) {
-        case SYS_GPS: np=6; offp=  0; codes=codes_gps; ncode=17; break;
-        case SYS_GLO: np=5; offp=  0; codes=codes_glo; ncode= 4; break;
-        case SYS_GAL: np=6; offp=  0; codes=codes_gal; ncode=19; break;
-        case SYS_QZS: np=4; offp=192; codes=codes_qzs; ncode=13; break;
-        case SYS_CMP: np=6; offp=  1; codes=codes_bds; ncode=12; break;
-        case SYS_SBS: np=6; offp=120; codes=codes_sbs; ncode= 4; break;
+        case SYS_GPS: np=6; offp=  0; codes=codes_gps; break;
+        case SYS_GLO: np=5; offp=  0; codes=codes_glo; break;
+        case SYS_GAL: np=6; offp=  0; codes=codes_gal; break;
+        case SYS_QZS: np=4; offp=192; codes=codes_qzs; break;
+        case SYS_CMP: np=6; offp=  1; codes=codes_bds; break;
+        case SYS_SBS: np=6; offp=120; codes=codes_sbs; break;
         default: return 0;
+    }
+    if (subtype>0) { /* IGS SSR */
+        np=6;
+        if      (sys==SYS_CMP) offp=0;
+        else if (sys==SYS_SBS) offp=119;
     }
     /* number of satellites */
     for (j=nsat=0;j<MAXSAT;j++) {
@@ -1526,20 +1644,20 @@ static int encode_ssr3(rtcm_t *rtcm, int sys, int sync)
         udint=rtcm->ssr[j].udi[4];
         iod  =rtcm->ssr[j].iod[4];
     }
-    /* encode ssr header */
-    i=encode_ssr_head(3,rtcm,sys,nsat,sync,iod,udint,0,0,0);
-    
-    for (j=nsat=0;j<MAXSAT;j++) {
+    /* encode SSR header */
+    i=encode_ssr_head(3,rtcm,sys,subtype,nsat,sync,iod,udint,0,0,0);
+
+    for (j=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
-        
-        for (k=nbias=0;k<ncode;k++) {
-            if (rtcm->ssr[j].cbias[codes[k]-1]==0.0) continue;
+
+        for (k=nbias=0;k<32;k++) {
+            if (!codes[k]||rtcm->ssr[j].cbias[codes[k]-1]==0.0) continue;
             code[nbias]=k;
             bias[nbias++]=ROUND(rtcm->ssr[j].cbias[codes[k]-1]/0.01);
         }
-        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite id */
+        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite ID */
         setbitu(rtcm->buff,i, 5,nbias);    i+= 5; /* number of code biases */
-        
+
         for (k=0;k<nbias;k++) {
             setbitu(rtcm->buff,i, 5,code[k]); i+= 5; /* signal indicator */
             setbits(rtcm->buff,i,14,bias[k]); i+=14; /* code bias */
@@ -1548,15 +1666,15 @@ static int encode_ssr3(rtcm_t *rtcm, int sys, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode ssr 4: combined orbit and clock corrections ------------------------*/
-static int encode_ssr4(rtcm_t *rtcm, int sys, int sync)
+/* encode SSR 4: combined orbit and clock corrections ------------------------*/
+static int encode_ssr4(rtcm_t *rtcm, int sys, int subtype, int sync)
 {
     double udint=0.0;
     int i,j,iod=0,nsat,prn,iode,iodcrc,refd=0,np,ni,nj,offp;
     int deph[3],ddeph[3],dclk[3];
-    
-    trace(3,"encode_ssr4: sys=%d sync=%d\n",sys,sync);
-    
+
+    trace(3,"encode_ssr4: sys=%d subtype=%d sync=%d\n",sys,subtype,sync);
+
     switch (sys) {
         case SYS_GPS: np=6; ni= 8; nj= 0; offp=  0; break;
         case SYS_GLO: np=5; ni= 8; nj= 0; offp=  0; break;
@@ -1566,6 +1684,11 @@ static int encode_ssr4(rtcm_t *rtcm, int sys, int sync)
         case SYS_SBS: np=6; ni= 9; nj=24; offp=120; break;
         default: return 0;
     }
+    if (subtype>0) { /* IGS SSR */
+        np=6; ni=8; nj=0;
+        if      (sys==SYS_CMP) offp=0;
+        else if (sys==SYS_SBS) offp=119;
+    }
     /* number of satellites */
     for (j=nsat=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
@@ -1574,15 +1697,18 @@ static int encode_ssr4(rtcm_t *rtcm, int sys, int sync)
         iod  =rtcm->ssr[j].iod[0];
         refd =rtcm->ssr[j].refd;
     }
-    /* encode ssr header */
-    i=encode_ssr_head(4,rtcm,sys,nsat,sync,iod,udint,refd,0,0);
-    
+    /* encode SSR header */
+    i=encode_ssr_head(4,rtcm,sys,subtype,nsat,sync,iod,udint,refd,0,0);
+
     for (j=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
-        
+
         iode=rtcm->ssr[j].iode;
         iodcrc=rtcm->ssr[j].iodcrc;
-        
+
+        if (subtype>0) { /* IGS SSR */
+            iode&=0xFF;
+        }
         deph [0]=ROUND(rtcm->ssr[j].deph [0]/1E-4);
         deph [1]=ROUND(rtcm->ssr[j].deph [1]/4E-4);
         deph [2]=ROUND(rtcm->ssr[j].deph [2]/4E-4);
@@ -1591,32 +1717,32 @@ static int encode_ssr4(rtcm_t *rtcm, int sys, int sync)
         ddeph[2]=ROUND(rtcm->ssr[j].ddeph[2]/4E-6);
         dclk [0]=ROUND(rtcm->ssr[j].dclk [0]/1E-4);
         dclk [1]=ROUND(rtcm->ssr[j].dclk [1]/1E-6);
-        dclk [2]=ROUND(rtcm->ssr[j].dclk [2]/1E-8);
-        
-        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite id */
-        setbitu(rtcm->buff,i,ni,iode    ); i+=ni; /* iode */
-        setbitu(rtcm->buff,i,nj,iodcrc  ); i+=nj; /* iodcrc */
+        dclk [2]=ROUND(rtcm->ssr[j].dclk [2]/2E-8);
+
+        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite ID */
+        setbitu(rtcm->buff,i,ni,iode    ); i+=ni; /* IODE */
+        setbitu(rtcm->buff,i,nj,iodcrc  ); i+=nj; /* IODCRC */
         setbits(rtcm->buff,i,22,deph [0]); i+=22; /* delta raidal */
         setbits(rtcm->buff,i,20,deph [1]); i+=20; /* delta along-track */
         setbits(rtcm->buff,i,20,deph [2]); i+=20; /* delta cross-track */
         setbits(rtcm->buff,i,21,ddeph[0]); i+=21; /* dot delta radial */
         setbits(rtcm->buff,i,19,ddeph[1]); i+=19; /* dot delta along-track */
         setbits(rtcm->buff,i,19,ddeph[2]); i+=19; /* dot delta cross-track */
-        setbits(rtcm->buff,i,22,dclk [0]); i+=22; /* delta clock c0 */
-        setbits(rtcm->buff,i,21,dclk [1]); i+=21; /* delta clock c1 */
-        setbits(rtcm->buff,i,27,dclk [2]); i+=27; /* delta clock c2 */
+        setbits(rtcm->buff,i,22,dclk [0]); i+=22; /* delta clock C0 */
+        setbits(rtcm->buff,i,21,dclk [1]); i+=21; /* delta clock C1 */
+        setbits(rtcm->buff,i,27,dclk [2]); i+=27; /* delta clock C2 */
     }
     rtcm->nbit=i;
     return 1;
 }
-/* encode ssr 5: ura ---------------------------------------------------------*/
-static int encode_ssr5(rtcm_t *rtcm, int sys, int sync)
+/* encode SSR 5: URA ---------------------------------------------------------*/
+static int encode_ssr5(rtcm_t *rtcm, int sys, int subtype, int sync)
 {
     double udint=0.0;
     int i,j,nsat,iod=0,prn,ura,np,offp;
-    
-    trace(3,"encode_ssr5: sys=%d sync=%d\n",sys,sync);
-    
+
+    trace(3,"encode_ssr5: sys=%d subtype=%d sync=%d\n",sys,subtype,sync);
+
     switch (sys) {
         case SYS_GPS: np=6; offp=  0; break;
         case SYS_GLO: np=5; offp=  0; break;
@@ -1625,6 +1751,11 @@ static int encode_ssr5(rtcm_t *rtcm, int sys, int sync)
         case SYS_CMP: np=6; offp=  1; break;
         case SYS_SBS: np=6; offp=120; break;
         default: return 0;
+    }
+    if (subtype>0) { /* IGS SSR */
+        np=6;
+        if      (sys==SYS_CMP) offp=0;
+        else if (sys==SYS_SBS) offp=119;
     }
     /* number of satellites */
     for (j=nsat=0;j<MAXSAT;j++) {
@@ -1634,11 +1765,11 @@ static int encode_ssr5(rtcm_t *rtcm, int sys, int sync)
         iod  =rtcm->ssr[j].iod[3];
     }
     /* encode ssr header */
-    i=encode_ssr_head(5,rtcm,sys,nsat,sync,iod,udint,0,0,0);
-    
+    i=encode_ssr_head(5,rtcm,sys,subtype,nsat,sync,iod,udint,0,0,0);
+
     for (j=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
-        
+
         ura=rtcm->ssr[j].ura;
         setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite id */
         setbitu(rtcm->buff,i, 6,ura     ); i+= 6; /* ssr ura */
@@ -1646,14 +1777,14 @@ static int encode_ssr5(rtcm_t *rtcm, int sys, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode ssr 6: high rate clock correction ----------------------------------*/
-static int encode_ssr6(rtcm_t *rtcm, int sys, int sync)
+/* encode SSR 6: high rate clock correction ----------------------------------*/
+static int encode_ssr6(rtcm_t *rtcm, int sys, int subtype, int sync)
 {
     double udint=0.0;
     int i,j,nsat,iod=0,prn,hrclk,np,offp;
-    
-    trace(3,"encode_ssr6: sys=%d sync=%d\n",sys,sync);
-    
+
+    trace(3,"encode_ssr6: sys=%d subtype=%d sync=%d\n",sys,subtype,sync);
+
     switch (sys) {
         case SYS_GPS: np=6; offp=  0; break;
         case SYS_GLO: np=5; offp=  0; break;
@@ -1663,6 +1794,11 @@ static int encode_ssr6(rtcm_t *rtcm, int sys, int sync)
         case SYS_SBS: np=6; offp=120; break;
         default: return 0;
     }
+    if (subtype>0) { /* IGS SSR */
+        np=6;
+        if      (sys==SYS_CMP) offp=0;
+        else if (sys==SYS_SBS) offp=119;
+    }
     /* number of satellites */
     for (j=nsat=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
@@ -1670,37 +1806,43 @@ static int encode_ssr6(rtcm_t *rtcm, int sys, int sync)
         udint=rtcm->ssr[j].udi[2];
         iod  =rtcm->ssr[j].iod[2];
     }
-    /* encode ssr header */
-    i=encode_ssr_head(6,rtcm,sys,nsat,sync,iod,udint,0,0,0);
-    
+    /* encode SSR header */
+    i=encode_ssr_head(6,rtcm,sys,subtype,nsat,sync,iod,udint,0,0,0);
+
     for (j=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
-        
+
         hrclk=ROUND(rtcm->ssr[j].hrclk/1E-4);
-        
-        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite id */
+
+        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite ID */
         setbits(rtcm->buff,i,22,hrclk   ); i+=22; /* high rate clock corr */
     }
     rtcm->nbit=i;
     return 1;
 }
-/* encode ssr 7: satellite phase biases --------------------------------------*/
-static int encode_ssr7(rtcm_t *rtcm, int sys, int sync)
+/* encode SSR 7: satellite phase biases --------------------------------------*/
+static int encode_ssr7(rtcm_t *rtcm, int sys, int subtype, int sync)
 {
     const int *codes;
     double udint=0.0;
-    int i,j,k,iod=0,nsat,prn,nbias,np,offp,ncode;
+    int i,j,k,iod=0,nsat,prn,nbias,np,offp;
     int code[MAXCODE],pbias[MAXCODE],stdpb[MAXCODE],yaw_ang,yaw_rate;
-    
-    trace(3,"encode_ssr7: sys=%d sync=%d\n",sys,sync);
-    
+
+    trace(3,"encode_ssr7: sys=%d subtype=%d sync=%d\n",sys,subtype,sync);
+
     switch (sys) {
-        case SYS_GPS: np=6; offp=  0; codes=codes_gps; ncode=17; break;
-        case SYS_GLO: np=5; offp=  0; codes=codes_glo; ncode= 4; break;
-        case SYS_GAL: np=6; offp=  0; codes=codes_gal; ncode=19; break;
-        case SYS_QZS: np=4; offp=192; codes=codes_qzs; ncode=13; break;
-        case SYS_CMP: np=6; offp=  1; codes=codes_bds; ncode=12; break;
+        case SYS_GPS: np=6; offp=  0; codes=codes_gps; break;
+        case SYS_GLO: np=5; offp=  0; codes=codes_glo; break;
+        case SYS_GAL: np=6; offp=  0; codes=codes_gal; break;
+        case SYS_QZS: np=4; offp=192; codes=codes_qzs; break;
+        case SYS_CMP: np=6; offp=  1; codes=codes_bds; break;
+        case SYS_SBS: np=6; offp=120; codes=codes_sbs; break;
         default: return 0;
+    }
+    if (subtype>0) { /* IGS SSR */
+        np=6;
+        if      (sys==SYS_CMP) offp=0;
+        else if (sys==SYS_SBS) offp=119;
     }
     /* number of satellites */
     for (j=nsat=0;j<MAXSAT;j++) {
@@ -1709,56 +1851,127 @@ static int encode_ssr7(rtcm_t *rtcm, int sys, int sync)
         udint=rtcm->ssr[j].udi[5];
         iod  =rtcm->ssr[j].iod[5];
     }
-    /* encode ssr header */
-    i=encode_ssr_head(7,rtcm,sys,nsat,sync,iod,udint,0,0,0);
-    
-    for (j=nsat=0;j<MAXSAT;j++) {
+    /* encode SSR header */
+    i=encode_ssr_head(7,rtcm,sys,subtype,nsat,sync,iod,udint,0,0,0);
+
+    for (j=0;j<MAXSAT;j++) {
         if (satsys(j+1,&prn)!=sys||!rtcm->ssr[j].update) continue;
-        
-        for (k=nbias=0;k<ncode;k++) {
-            if (rtcm->ssr[j].pbias[codes[k]-1]==0.0) continue;
+
+        for (k=nbias=0;k<32;k++) {
+            if (!codes[k]||rtcm->ssr[j].pbias[codes[k]-1]==0.0) continue;
             code[nbias]=k;
             pbias[nbias  ]=ROUND(rtcm->ssr[j].pbias[codes[k]-1]/0.0001);
             stdpb[nbias++]=ROUND(rtcm->ssr[j].stdpb[codes[k]-1]/0.0001);
         }
         yaw_ang =ROUND(rtcm->ssr[j].yaw_ang /180.0* 256.0);
         yaw_rate=ROUND(rtcm->ssr[j].yaw_rate/180.0*8192.0);
-        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite id */
+        setbitu(rtcm->buff,i,np,prn-offp); i+=np; /* satellite ID */
         setbitu(rtcm->buff,i, 5,nbias);    i+= 5; /* number of code biases */
         setbitu(rtcm->buff,i, 9,yaw_ang);  i+= 9; /* yaw angle */
         setbits(rtcm->buff,i, 8,yaw_rate); i+= 8; /* yaw rate */
-        
+
         for (k=0;k<nbias;k++) {
             setbitu(rtcm->buff,i, 5,code[k] ); i+= 5; /* signal indicator */
             setbitu(rtcm->buff,i, 1,0       ); i+= 1; /* integer-indicator */
             setbitu(rtcm->buff,i, 2,0       ); i+= 2; /* WL integer-indicator */
             setbitu(rtcm->buff,i, 4,0       ); i+= 4; /* discont counter */
             setbits(rtcm->buff,i,20,pbias[k]); i+=20; /* phase bias */
-            setbits(rtcm->buff,i,17,stdpb[k]); i+=17; /* std-dev phase bias */
+            if (subtype==0) {
+                setbits(rtcm->buff,i,17,stdpb[k]); i+=17; /* std-dev ph-bias */
+            }
         }
     }
     rtcm->nbit=i;
     return 1;
 }
-/* satellite no to msm satellite id ------------------------------------------*/
+
+static int encode_ssr_iono_sph_harmonics(rtcm_t *rtcm, int sys, int subtype, int sync) {
+
+    static const int TYPE = 4076; /* IGS SSR Proprietary message type */
+    static const int SUBTYPE = 201; /* Spherical harmonics subtype */
+    double tow;
+    int offset=24, week, epoch;
+    int ret = 0;  // if error, return 0
+
+    trace(4,"encode_head: type=%d subtype=%d sync=%d\n", TYPE, SUBTYPE);
+
+    const ssr_ion_t* ion = &rtcm->ssr_ion;
+
+    /* Table 24 of ICD*/
+
+    setbitu(rtcm->buff, offset, 12, TYPE); offset+=12; /* DF002 */
+    setbitu(rtcm->buff, offset, IDF001_NBITS, 1); offset+=IDF001_NBITS; /* IDF001 IGS SSR Version */
+    setbitu(rtcm->buff, offset, IDF002_NBITS, SUBTYPE); offset+=IDF002_NBITS; /* IDF002 Subtype */
+
+    /* IDF003 SSR Epoch Time */
+    tow=time2gpst(rtcm->time,&week);
+    epoch=ROUND(tow/0.001);
+    setbitu(rtcm->buff, offset, IDF003_NBITS, epoch); offset+=IDF003_NBITS;
+
+    setbitu(rtcm->buff, offset, IDF004_NBITS, ion->update_interval_s); offset+=IDF004_NBITS; /* IDF004 SSR Update interval */
+    setbitu(rtcm->buff, offset, IDF005_NBITS, 0); offset+=IDF005_NBITS; /* IDF005 Multiple message indicator */
+    setbitu(rtcm->buff, offset, IDF007_NBITS, 0); offset+=IDF007_NBITS; /* IDF007 IOD SSR */
+    setbitu(rtcm->buff, offset, IDF008_NBITS, 0); offset+=IDF008_NBITS; /* IDF008 SSR Provider ID */
+    setbitu(rtcm->buff, offset, IDF009_NBITS, 0); offset+=IDF009_NBITS; /* IDF009 SSR Solution ID */
+    setbitu(rtcm->buff, offset, IDF041_NBITS, 0); offset+=IDF041_NBITS; /* IDF041 VTEC Quality Indicator */
+
+    setbitu(rtcm->buff, offset, IDF035_NBITS, ion->n_layers - 1); offset+=IDF035_NBITS; /* IDF035 Number of ionospheric layers */
+
+    for (int i = 0; i < ion->n_layers; i++) {
+
+        const ionlayer_sphharm_t *layer = &ion->ionlayers_sph_harm[i];
+
+        /* Table 25 of ICD */
+        setbitu(rtcm->buff, offset, IDF036_NBITS, (uint8_t)(layer->height_km / IDF036_SCALE)); offset+=IDF036_NBITS; /* IDF036 Layer height */
+        setbitu(rtcm->buff, offset, IDF037_NBITS, layer->n_degree - 1); offset+=IDF037_NBITS; /* IDF037 Degree */
+        setbitu(rtcm->buff, offset, IDF038_NBITS, layer->m_order - 1); offset+=4; /* IDF037 Order */
+
+        /* Table 26 cosine terms */
+        int n = layer->n_degree;
+        int m = layer->m_order;
+        int n_cos_coeffs = (n + 1) * (n + 2) / 2 - (n - m) * (n - m + 1) / 2;
+        for (int j = 0; j < n_cos_coeffs; j++) {
+            float coeff = layer->cos_coeff[j];
+            setbits(rtcm->buff, offset, IDF039_NBITS, (int16_t)(coeff / IDF039_SCALE)); offset+=IDF039_NBITS; /* IDF039 cos coeff */
+        }
+
+        /* Table 27 sine terms */
+        int n_sin_coeffs = n_cos_coeffs - (n + 1);
+        for (int j = 0; j < n_sin_coeffs; j++) {
+            float coeff = layer->sin_coeff[j];
+            setbits(rtcm->buff, offset, IDF040_NBITS, (int16_t)(coeff / IDF040_SCALE)); offset+=IDF040_NBITS; /* IDF040 sin coeff */
+        }
+    }
+
+    rtcm->nbit=offset;
+
+    trace(3,"encode_ssr_iono_sph_harmonics: sys=%d subtype=%d sync=%d\n",sys,subtype,sync);
+
+    ret = 1;  // if successful, return 1
+end:
+    return ret;
+
+}
+
+/* satellite no to MSM satellite ID ------------------------------------------*/
 static int to_satid(int sys, int sat)
 {
     int prn;
-    
+
     if (satsys(sat,&prn)!=sys) return 0;
-    
+
     if      (sys==SYS_QZS) prn-=MINPRNQZS-1;
     else if (sys==SYS_SBS) prn-=MINPRNSBS-1;
-    
+
     return prn;
 }
-/* observation code to msm signal id -----------------------------------------*/
-static int to_sigid(int sys, unsigned char code, int *freq)
+/* observation code to MSM signal ID -----------------------------------------*/
+static int to_sigid(int sys, uint8_t code)
 {
     const char **msm_sig;
     char *sig;
     int i;
-    
+
     /* signal conversion for undefined signal by rtcm */
     if (sys==SYS_GPS) {
         if      (code==CODE_L1Y) code=CODE_L1P;
@@ -1769,8 +1982,8 @@ static int to_sigid(int sys, unsigned char code, int *freq)
         else if (code==CODE_L2M) code=CODE_L2P;
         else if (code==CODE_L2N) code=CODE_L2P;
     }
-    if (!*(sig=code2obs(code,freq))) return 0;
-    
+    if (!*(sig=code2obs(code))) return 0;
+
     switch (sys) {
         case SYS_GPS: msm_sig=msm_sig_gps; break;
         case SYS_GLO: msm_sig=msm_sig_glo; break;
@@ -1778,37 +1991,30 @@ static int to_sigid(int sys, unsigned char code, int *freq)
         case SYS_QZS: msm_sig=msm_sig_qzs; break;
         case SYS_SBS: msm_sig=msm_sig_sbs; break;
         case SYS_CMP: msm_sig=msm_sig_cmp; break;
+        case SYS_IRN: msm_sig=msm_sig_irn; break;
         default: return 0;
-    }
-    /* freqency index for beidou and galileo */
-    if (sys==SYS_CMP) {
-        if      (*freq==5) *freq=2; /* B2 */
-        else if (*freq==4) *freq=3; /* B3 */
-    }
-    else if (sys==SYS_GAL) {
-        if (*freq==5) *freq=2; /* E5b */
     }
     for (i=0;i<32;i++) {
         if (!strcmp(sig,msm_sig[i])) return i+1;
     }
     return 0;
 }
-/* generate msm satellite, signal and cell index -----------------------------*/
-static void gen_msm_index(rtcm_t *rtcm, int sys, int *nsat, int *nsig,
-                          int *ncell, unsigned char *sat_ind,
-                          unsigned char *sig_ind, unsigned char *cell_ind)
+/* generate MSM satellite, signal and cell index -----------------------------*/
+static void gen_msm_index(const rtcm_t *rtcm, int sys, int *nsat, int *nsig,
+                          int *ncell, uint8_t *sat_ind, uint8_t *sig_ind,
+                          uint8_t *cell_ind)
 {
-    int i,j,sat,sig,cell,f;
-    
+    int i,j,sat,sig,cell;
+
     *nsat=*nsig=*ncell=0;
-    
+
     /* generate satellite and signal index */
     for (i=0;i<rtcm->obs.n;i++) {
         if (!(sat=to_satid(sys,rtcm->obs.data[i].sat))) continue;
-        
+
         for (j=0;j<NFREQ+NEXOBS;j++) {
-            if (!(sig=to_sigid(sys,rtcm->obs.data[i].code[j],&f))) continue;
-            
+            if (!(sig=to_sigid(sys,rtcm->obs.data[i].code[j]))) continue;
+
             sat_ind[sat-1]=sig_ind[sig-1]=1;
         }
     }
@@ -1821,10 +2027,10 @@ static void gen_msm_index(rtcm_t *rtcm, int sys, int *nsat, int *nsig,
     /* generate cell index */
     for (i=0;i<rtcm->obs.n;i++) {
         if (!(sat=to_satid(sys,rtcm->obs.data[i].sat))) continue;
-        
+
         for (j=0;j<NFREQ+NEXOBS;j++) {
-            if (!(sig=to_sigid(sys,rtcm->obs.data[i].code[j],&f))) continue;
-            
+            if (!(sig=to_sigid(sys,rtcm->obs.data[i].code[j]))) continue;
+
             cell=sig_ind[sig-1]-1+(sat_ind[sat-1]-1)*(*nsig);
             cell_ind[cell]=1;
         }
@@ -1833,55 +2039,52 @@ static void gen_msm_index(rtcm_t *rtcm, int sys, int *nsat, int *nsig,
         if (cell_ind[i]&&*ncell<64) cell_ind[i]=++(*ncell);
     }
 }
-/* generate msm satellite data fields ----------------------------------------*/
-static void gen_msm_sat(rtcm_t *rtcm, int sys, int nsat,
-                        const unsigned char *sat_ind, double *rrng,
-                        double *rrate, unsigned char *info)
+/* generate MSM satellite data fields ----------------------------------------*/
+static void gen_msm_sat(rtcm_t *rtcm, int sys, int nsat, const uint8_t *sat_ind,
+                        double *rrng, double *rrate, uint8_t *info)
 {
+    (void)nsat;
     obsd_t *data;
-    double lambda,rrng_s,rrate_s;
-    int i,j,k,sat,sig,f,fcn;
-    
+    double freq;
+    int i,j,k,sat,sig,fcn;
+
     for (i=0;i<64;i++) rrng[i]=rrate[i]=0.0;
-    
+
     for (i=0;i<rtcm->obs.n;i++) {
         data=rtcm->obs.data+i;
+        fcn=fcn_glo(data->sat,rtcm); /* fcn+7 */
+
         if (!(sat=to_satid(sys,data->sat))) continue;
-        fcn=fcn_glo(data->sat,rtcm,i);
-        
+
         for (j=0;j<NFREQ+NEXOBS;j++) {
-            if (!(sig=to_sigid(sys,data->code[j],&f))) continue;
+            if (!(sig=to_sigid(sys,data->code[j]))) continue;
             k=sat_ind[sat-1]-1;
-            if (sys==SYS_GLO&&fcn>=0) {
-                lambda=CLIGHT/((j==1?FREQ2_GLO:FREQ1_GLO)+
-                           (j==1?DFRQ2_GLO:DFRQ1_GLO)*(fcn-7));
-            } else {
-                lambda=satwavelen(data->sat,f-1,&rtcm->nav);
-            }
+            freq=code2freq(sys,data->code[j],fcn-7);
+
             /* rough range (ms) and rough phase-range-rate (m/s) */
-            rrng_s =ROUND( data->P[j]/RANGE_MS/P2_10)*RANGE_MS*P2_10;
-            rrate_s=ROUND(-data->D[j]*lambda)*1.0;
-            if (rrng [k]==0.0&&data->P[j]!=0.0) rrng [k]=rrng_s;
-            if (rrate[k]==0.0&&data->D[j]!=0.0) rrate[k]=rrate_s;
-            
+            if (rrng[k]==0.0&&data->P[j]!=0.0) {
+                rrng[k]=ROUND( data->P[j]/RANGE_MS/P2_10)*RANGE_MS*P2_10;
+            }
+            if (rrate[k]==0.0&&data->D[j]!=0.0&&freq>0.0) {
+                rrate[k]=ROUND(-data->D[j]*CLIGHT/freq)*1.0;
+            }
             /* extended satellite info */
             if (info) info[k]=sys!=SYS_GLO?0:(fcn<0?15:fcn);
         }
     }
 }
-/* generate msm signal data fields -------------------------------------------*/
+/* generate MSM signal data fields -------------------------------------------*/
 static void gen_msm_sig(rtcm_t *rtcm, int sys, int nsat, int nsig, int ncell,
-                        const unsigned char *sat_ind,
-                        const unsigned char *sig_ind,
-                        const unsigned char *cell_ind, const double *rrng,
+                        const uint8_t *sat_ind, const uint8_t *sig_ind,
+                        const uint8_t *cell_ind, const double *rrng,
                         const double *rrate, double *psrng, double *phrng,
-                        double *rate, double *lock, unsigned char *half,
-                        float *cnr)
+                        double *rate, double *lock, uint8_t *half, float *cnr)
 {
+    (void)nsat;
     obsd_t *data;
-    double lambda,psrng_s,phrng_s,rate_s,lt;
-    int i,j,k,fcn,sat,sig,cell,f,LLI;
-    
+    double freq,lambda,psrng_s,phrng_s,rate_s,lt;
+    int i,j,k,sat,sig,fcn,cell,LLI;
+
     for (i=0;i<ncell;i++) {
         if (psrng) psrng[i]=0.0;
         if (phrng) phrng[i]=0.0;
@@ -1889,24 +2092,22 @@ static void gen_msm_sig(rtcm_t *rtcm, int sys, int nsat, int nsig, int ncell,
     }
     for (i=0;i<rtcm->obs.n;i++) {
         data=rtcm->obs.data+i;
-        
+        fcn=fcn_glo(data->sat,rtcm); /* fcn+7 */
+
         if (!(sat=to_satid(sys,data->sat))) continue;
-        fcn=fcn_glo(data->sat,rtcm,i);
-        
+
         for (j=0;j<NFREQ+NEXOBS;j++) {
-            if (!(sig=to_sigid(sys,data->code[j],&f))) continue;
+            if (!(sig=to_sigid(sys,data->code[j]))) continue;
+
             k=sat_ind[sat-1]-1;
             if ((cell=cell_ind[sig_ind[sig-1]-1+k*nsig])>=64) continue;
-            if (sys==SYS_GLO&&fcn>=0) {
-                lambda=CLIGHT/((j==1?FREQ2_GLO:FREQ1_GLO)+
-                           (j==1?DFRQ2_GLO:DFRQ1_GLO)*(fcn-7));
-            } else {
-                lambda=satwavelen(data->sat,f-1,&rtcm->nav);
-            }
+
+            freq=code2freq(sys,data->code[j],fcn-7);
+            lambda=freq==0.0?0.0:CLIGHT/freq;
             psrng_s=data->P[j]==0.0?0.0:data->P[j]-rrng[k];
             phrng_s=data->L[j]==0.0||lambda<=0.0?0.0: data->L[j]*lambda-rrng [k];
             rate_s =data->D[j]==0.0||lambda<=0.0?0.0:-data->D[j]*lambda-rrate[k];
-            
+
             /* subtract phase - psudorange integer cycle offset */
             LLI=data->LLI[j];
             if ((LLI&1)||fabs(phrng_s-rtcm->cp[data->sat-1][j])>1171.0) {
@@ -1914,30 +2115,30 @@ static void gen_msm_sig(rtcm_t *rtcm, int sys, int nsat, int nsig, int ncell,
                 LLI|=1;
             }
             phrng_s-=rtcm->cp[data->sat-1][j];
-            
+
             lt=locktime_d(data->time,rtcm->lltime[data->sat-1]+j,LLI);
-            
+
             if (psrng&&psrng_s!=0.0) psrng[cell-1]=psrng_s;
             if (phrng&&phrng_s!=0.0) phrng[cell-1]=phrng_s;
             if (rate &&rate_s !=0.0) rate [cell-1]=rate_s;
             if (lock) lock[cell-1]=lt;
             if (half) half[cell-1]=(data->LLI[j]&2)?1:0;
-            if (cnr ) cnr [cell-1]=(float)(data->SNR[j]*0.25);
+            if (cnr ) cnr [cell-1]=data->SNR[j];
         }
     }
 }
-/* encode msm header ---------------------------------------------------------*/
+/* encode MSM header ---------------------------------------------------------*/
 static int encode_msm_head(int type, rtcm_t *rtcm, int sys, int sync, int *nsat,
                            int *ncell, double *rrng, double *rrate,
-                           unsigned char *info, double *psrng, double *phrng,
-                           double *rate, double *lock, unsigned char *half,
+                           uint8_t *info, double *psrng, double *phrng,
+                           double *rate, double *lock, uint8_t *half,
                            float *cnr)
 {
     double tow;
-    unsigned char sat_ind[64]={0},sig_ind[32]={0},cell_ind[32*64]={0};
-    unsigned int dow,epoch;
+    uint8_t sat_ind[64]={0},sig_ind[32]={0},cell_ind[32*64]={0};
+    uint32_t dow,epoch;
     int i=24,j,nsig=0;
-    
+
     switch (sys) {
         case SYS_GPS: type+=1070; break;
         case SYS_GLO: type+=1080; break;
@@ -1945,23 +2146,24 @@ static int encode_msm_head(int type, rtcm_t *rtcm, int sys, int sync, int *nsat,
         case SYS_QZS: type+=1110; break;
         case SYS_SBS: type+=1100; break;
         case SYS_CMP: type+=1120; break;
+        case SYS_IRN: type+=1130; break;
         default: return 0;
     }
     /* generate msm satellite, signal and cell index */
     gen_msm_index(rtcm,sys,nsat,&nsig,ncell,sat_ind,sig_ind,cell_ind);
-    
+
     if (sys==SYS_GLO) {
-        /* glonass time (dow + tod-ms) */
+        /* GLONASS time (dow + tod-ms) */
         tow=time2gpst(timeadd(gpst2utc(rtcm->time),10800.0),NULL);
-        dow=(unsigned int)(tow/86400.0);
+        dow=(uint32_t)(tow/86400.0);
         epoch=(dow<<27)+ROUND_U(fmod(tow,86400.0)*1E3);
     }
     else if (sys==SYS_CMP) {
-        /* beidou time (tow-ms) */
+        /* BDS time (tow-ms) */
         epoch=ROUND_U(time2gpst(gpst2bdt(rtcm->time),NULL)*1E3);
     }
     else {
-        /* gps, qzs and galileo time (tow-ms) */
+        /* GPS, QZSS, Galileo and IRNSS time (tow-ms) */
         epoch=ROUND_U(time2gpst(rtcm->time,NULL)*1E3);
     }
     /* encode msm header (ref [15] table 3.5-78) */
@@ -1975,7 +2177,7 @@ static int encode_msm_head(int type, rtcm_t *rtcm, int sys, int sync, int *nsat,
     setbitu(rtcm->buff,i, 2,0          ); i+= 2; /* external clock indicator */
     setbitu(rtcm->buff,i, 1,0          ); i+= 1; /* smoothing indicator */
     setbitu(rtcm->buff,i, 3,0          ); i+= 3; /* smoothing interval */
-    
+
     /* satellite mask */
     for (j=0;j<64;j++) {
         setbitu(rtcm->buff,i,1,sat_ind[j]?1:0); i+=1;
@@ -1990,27 +2192,28 @@ static int encode_msm_head(int type, rtcm_t *rtcm, int sys, int sync, int *nsat,
     }
     /* generate msm satellite data fields */
     gen_msm_sat(rtcm,sys,*nsat,sat_ind,rrng,rrate,info);
-    
+
     /* generate msm signal data fields */
     gen_msm_sig(rtcm,sys,*nsat,nsig,*ncell,sat_ind,sig_ind,cell_ind,rrng,rrate,
                 psrng,phrng,rate,lock,half,cnr);
-    
+
     return i;
 }
 /* encode rough range integer ms ---------------------------------------------*/
 static int encode_msm_int_rrng(rtcm_t *rtcm, int i, const double *rrng,
                                int nsat)
 {
-    unsigned int int_ms;
+    uint32_t int_ms;
     int j;
-    
+
     for (j=0;j<nsat;j++) {
         if (rrng[j]==0.0) {
             int_ms=255;
         }
         else if (rrng[j]<0.0||rrng[j]>RANGE_MS*255.0) {
+            char tstr[40];
             trace(2,"msm rough range overflow %s rrng=%.3f\n",
-                 time_str(rtcm->time,0),rrng[j]);
+                  time2str(rtcm->time,tstr,0),rrng[j]);
             int_ms=255;
         }
         else {
@@ -2024,9 +2227,9 @@ static int encode_msm_int_rrng(rtcm_t *rtcm, int i, const double *rrng,
 static int encode_msm_mod_rrng(rtcm_t *rtcm, int i, const double *rrng,
                                int nsat)
 {
-    unsigned int mod_ms;
+    uint32_t mod_ms;
     int j;
-    
+
     for (j=0;j<nsat;j++) {
         if (rrng[j]<=0.0||rrng[j]>RANGE_MS*255.0) {
             mod_ms=0;
@@ -2039,11 +2242,10 @@ static int encode_msm_mod_rrng(rtcm_t *rtcm, int i, const double *rrng,
     return i;
 }
 /* encode extended satellite info --------------------------------------------*/
-static int encode_msm_info(rtcm_t *rtcm, int i, const unsigned char *info,
-                           int nsat)
+static int encode_msm_info(rtcm_t *rtcm, int i, const uint8_t *info, int nsat)
 {
     int j;
-    
+
     for (j=0;j<nsat;j++) {
         setbitu(rtcm->buff,i,4,info[j]); i+=4;
     }
@@ -2053,11 +2255,12 @@ static int encode_msm_info(rtcm_t *rtcm, int i, const unsigned char *info,
 static int encode_msm_rrate(rtcm_t *rtcm, int i, const double *rrate, int nsat)
 {
     int j,rrate_val;
-    
+
     for (j=0;j<nsat;j++) {
         if (fabs(rrate[j])>8191.0) {
+            char tstr[40];
             trace(2,"msm rough phase-range-rate overflow %s rrate=%.4f\n",
-                 time_str(rtcm->time,0),rrate[j]);
+                 time2str(rtcm->time,tstr,0),rrate[j]);
             rrate_val=-8192;
         }
         else {
@@ -2071,14 +2274,15 @@ static int encode_msm_rrate(rtcm_t *rtcm, int i, const double *rrate, int nsat)
 static int encode_msm_psrng(rtcm_t *rtcm, int i, const double *psrng, int ncell)
 {
     int j,psrng_val;
-    
+
     for (j=0;j<ncell;j++) {
         if (psrng[j]==0.0) {
             psrng_val=-16384;
         }
         else if (fabs(psrng[j])>292.7) {
+            char tstr[40];
             trace(2,"msm fine pseudorange overflow %s psrng=%.3f\n",
-                 time_str(rtcm->time,0),psrng[j]);
+                 time2str(rtcm->time,tstr,0),psrng[j]);
             psrng_val=-16384;
         }
         else {
@@ -2093,14 +2297,15 @@ static int encode_msm_psrng_ex(rtcm_t *rtcm, int i, const double *psrng,
                                int ncell)
 {
     int j,psrng_val;
-    
+
     for (j=0;j<ncell;j++) {
         if (psrng[j]==0.0) {
             psrng_val=-524288;
         }
         else if (fabs(psrng[j])>292.7) {
+            char tstr[40];
             trace(2,"msm fine pseudorange ext overflow %s psrng=%.3f\n",
-                 time_str(rtcm->time,0),psrng[j]);
+                 time2str(rtcm->time,tstr,0),psrng[j]);
             psrng_val=-524288;
         }
         else {
@@ -2114,14 +2319,15 @@ static int encode_msm_psrng_ex(rtcm_t *rtcm, int i, const double *psrng,
 static int encode_msm_phrng(rtcm_t *rtcm, int i, const double *phrng, int ncell)
 {
     int j,phrng_val;
-    
+
     for (j=0;j<ncell;j++) {
         if (phrng[j]==0.0) {
             phrng_val=-2097152;
         }
         else if (fabs(phrng[j])>1171.0) {
+            char tstr[40];
             trace(2,"msm fine phase-range overflow %s phrng=%.3f\n",
-                 time_str(rtcm->time,0),phrng[j]);
+                 time2str(rtcm->time,tstr,0),phrng[j]);
             phrng_val=-2097152;
         }
         else {
@@ -2136,14 +2342,15 @@ static int encode_msm_phrng_ex(rtcm_t *rtcm, int i, const double *phrng,
                                int ncell)
 {
     int j,phrng_val;
-    
+
     for (j=0;j<ncell;j++) {
         if (phrng[j]==0.0) {
             phrng_val=-8388608;
         }
         else if (fabs(phrng[j])>1171.0) {
+            char tstr[40];
             trace(2,"msm fine phase-range ext overflow %s phrng=%.3f\n",
-                 time_str(rtcm->time,0),phrng[j]);
+                 time2str(rtcm->time,tstr,0),phrng[j]);
             phrng_val=-8388608;
         }
         else {
@@ -2157,7 +2364,7 @@ static int encode_msm_phrng_ex(rtcm_t *rtcm, int i, const double *phrng,
 static int encode_msm_lock(rtcm_t *rtcm, int i, const double *lock, int ncell)
 {
     int j,lock_val;
-    
+
     for (j=0;j<ncell;j++) {
         lock_val=to_msm_lock(lock[j]);
         setbitu(rtcm->buff,i,4,lock_val); i+=4;
@@ -2169,7 +2376,7 @@ static int encode_msm_lock_ex(rtcm_t *rtcm, int i, const double *lock,
                               int ncell)
 {
     int j,lock_val;
-    
+
     for (j=0;j<ncell;j++) {
         lock_val=to_msm_lock_ex(lock[j]);
         setbitu(rtcm->buff,i,10,lock_val); i+=10;
@@ -2177,32 +2384,32 @@ static int encode_msm_lock_ex(rtcm_t *rtcm, int i, const double *lock,
     return i;
 }
 /* encode half-cycle-ambiguity indicator -------------------------------------*/
-static int encode_msm_half_amb(rtcm_t *rtcm, int i, const unsigned char *half,
+static int encode_msm_half_amb(rtcm_t *rtcm, int i, const uint8_t *half,
                                int ncell)
 {
     int j;
-    
+
     for (j=0;j<ncell;j++) {
         setbitu(rtcm->buff,i,1,half[j]); i+=1;
     }
     return i;
 }
-/* encode signal cnr ---------------------------------------------------------*/
+/* encode signal CNR ---------------------------------------------------------*/
 static int encode_msm_cnr(rtcm_t *rtcm, int i, const float *cnr, int ncell)
 {
     int j,cnr_val;
-    
+
     for (j=0;j<ncell;j++) {
         cnr_val=ROUND(cnr[j]/1.0);
         setbitu(rtcm->buff,i,6,cnr_val); i+=6;
     }
     return i;
 }
-/* encode signal cnr with extended resolution --------------------------------*/
+/* encode signal CNR with extended resolution --------------------------------*/
 static int encode_msm_cnr_ex(rtcm_t *rtcm, int i, const float *cnr, int ncell)
 {
     int j,cnr_val;
-    
+
     for (j=0;j<ncell;j++) {
         cnr_val=ROUND(cnr[j]/0.0625);
         setbitu(rtcm->buff,i,10,cnr_val); i+=10;
@@ -2213,14 +2420,15 @@ static int encode_msm_cnr_ex(rtcm_t *rtcm, int i, const float *cnr, int ncell)
 static int encode_msm_rate(rtcm_t *rtcm, int i, const double *rate, int ncell)
 {
     int j,rate_val;
-    
+
     for (j=0;j<ncell;j++) {
         if (rate[j]==0.0) {
             rate_val=-16384;
         }
         else if (fabs(rate[j])>1.6384) {
+            char tstr[40];
             trace(2,"msm fine phase-range-rate overflow %s rate=%.3f\n",
-                 time_str(rtcm->time,0),rate[j]);
+                 time2str(rtcm->time,tstr,0),rate[j]);
             rate_val=-16384;
         }
         else {
@@ -2230,14 +2438,14 @@ static int encode_msm_rate(rtcm_t *rtcm, int i, const double *rate, int ncell)
     }
     return i;
 }
-/* encode msm 1: compact pseudorange -----------------------------------------*/
+/* encode MSM 1: compact pseudorange -----------------------------------------*/
 static int encode_msm1(rtcm_t *rtcm, int sys, int sync)
 {
     double rrng[64],rrate[64],psrng[64];
     int i,nsat,ncell;
-    
+
     trace(3,"encode_msm1: sys=%d sync=%d\n",sys,sync);
-    
+
     /* encode msm header */
     if (!(i=encode_msm_head(1,rtcm,sys,sync,&nsat,&ncell,rrng,rrate,NULL,psrng,
                             NULL,NULL,NULL,NULL,NULL))) {
@@ -2245,22 +2453,22 @@ static int encode_msm1(rtcm_t *rtcm, int sys, int sync)
     }
     /* encode msm satellite data */
     i=encode_msm_mod_rrng(rtcm,i,rrng ,nsat ); /* rough range modulo 1 ms */
-    
+
     /* encode msm signal data */
     i=encode_msm_psrng   (rtcm,i,psrng,ncell); /* fine pseudorange */
-    
+
     rtcm->nbit=i;
     return 1;
 }
-/* encode msm 2: compact phaserange ------------------------------------------*/
+/* encode MSM 2: compact phaserange ------------------------------------------*/
 static int encode_msm2(rtcm_t *rtcm, int sys, int sync)
 {
     double rrng[64],rrate[64],phrng[64],lock[64];
-    unsigned char half[64];
+    uint8_t half[64];
     int i,nsat,ncell;
-    
+
     trace(3,"encode_msm2: sys=%d sync=%d\n",sys,sync);
-    
+
     /* encode msm header */
     if (!(i=encode_msm_head(2,rtcm,sys,sync,&nsat,&ncell,rrng,rrate,NULL,NULL,
                             phrng,NULL,lock,half,NULL))) {
@@ -2268,24 +2476,24 @@ static int encode_msm2(rtcm_t *rtcm, int sys, int sync)
     }
     /* encode msm satellite data */
     i=encode_msm_mod_rrng(rtcm,i,rrng ,nsat ); /* rough range modulo 1 ms */
-    
+
     /* encode msm signal data */
     i=encode_msm_phrng   (rtcm,i,phrng,ncell); /* fine phase-range */
     i=encode_msm_lock    (rtcm,i,lock ,ncell); /* lock-time indicator */
     i=encode_msm_half_amb(rtcm,i,half ,ncell); /* half-cycle-amb indicator */
-    
+
     rtcm->nbit=i;
     return 1;
 }
-/* encode msm 3: compact pseudorange and phaserange --------------------------*/
+/* encode MSM 3: compact pseudorange and phaserange --------------------------*/
 static int encode_msm3(rtcm_t *rtcm, int sys, int sync)
 {
     double rrng[64],rrate[64],psrng[64],phrng[64],lock[64];
-    unsigned char half[64];
+    uint8_t half[64];
     int i,nsat,ncell;
-    
+
     trace(3,"encode_msm3: sys=%d sync=%d\n",sys,sync);
-    
+
     /* encode msm header */
     if (!(i=encode_msm_head(3,rtcm,sys,sync,&nsat,&ncell,rrng,rrate,NULL,psrng,
                             phrng,NULL,lock,half,NULL))) {
@@ -2293,26 +2501,26 @@ static int encode_msm3(rtcm_t *rtcm, int sys, int sync)
     }
     /* encode msm satellite data */
     i=encode_msm_mod_rrng(rtcm,i,rrng ,nsat ); /* rough range modulo 1 ms */
-    
+
     /* encode msm signal data */
     i=encode_msm_psrng   (rtcm,i,psrng,ncell); /* fine pseudorange */
     i=encode_msm_phrng   (rtcm,i,phrng,ncell); /* fine phase-range */
     i=encode_msm_lock    (rtcm,i,lock ,ncell); /* lock-time indicator */
     i=encode_msm_half_amb(rtcm,i,half ,ncell); /* half-cycle-amb indicator */
-    
+
     rtcm->nbit=i;
     return 1;
 }
-/* encode msm 4: full pseudorange and phaserange plus cnr --------------------*/
+/* encode MSM 4: full pseudorange and phaserange plus CNR --------------------*/
 static int encode_msm4(rtcm_t *rtcm, int sys, int sync)
 {
     double rrng[64],rrate[64],psrng[64],phrng[64],lock[64];
     float cnr[64];
-    unsigned char half[64];
+    uint8_t half[64];
     int i,nsat,ncell;
-    
+
     trace(3,"encode_msm4: sys=%d sync=%d\n",sys,sync);
-    
+
     /* encode msm header */
     if (!(i=encode_msm_head(4,rtcm,sys,sync,&nsat,&ncell,rrng,rrate,NULL,psrng,
                             phrng,NULL,lock,half,cnr))) {
@@ -2321,7 +2529,7 @@ static int encode_msm4(rtcm_t *rtcm, int sys, int sync)
     /* encode msm satellite data */
     i=encode_msm_int_rrng(rtcm,i,rrng ,nsat ); /* rough range integer ms */
     i=encode_msm_mod_rrng(rtcm,i,rrng ,nsat ); /* rough range modulo 1 ms */
-    
+
     /* encode msm signal data */
     i=encode_msm_psrng   (rtcm,i,psrng,ncell); /* fine pseudorange */
     i=encode_msm_phrng   (rtcm,i,phrng,ncell); /* fine phase-range */
@@ -2331,16 +2539,16 @@ static int encode_msm4(rtcm_t *rtcm, int sys, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode msm 5: full pseudorange, phaserange, phaserangerate and cnr --------*/
+/* encode MSM 5: full pseudorange, phaserange, phaserangerate and CNR --------*/
 static int encode_msm5(rtcm_t *rtcm, int sys, int sync)
 {
     double rrng[64],rrate[64],psrng[64],phrng[64],rate[64],lock[64];
     float cnr[64];
-    unsigned char info[64],half[64];
+    uint8_t info[64],half[64];
     int i,nsat,ncell;
-    
+
     trace(3,"encode_msm5: sys=%d sync=%d\n",sys,sync);
-    
+
     /* encode msm header */
     if (!(i=encode_msm_head(5,rtcm,sys,sync,&nsat,&ncell,rrng,rrate,info,psrng,
                             phrng,rate,lock,half,cnr))) {
@@ -2351,7 +2559,7 @@ static int encode_msm5(rtcm_t *rtcm, int sys, int sync)
     i=encode_msm_info    (rtcm,i,info ,nsat ); /* extended satellite info */
     i=encode_msm_mod_rrng(rtcm,i,rrng ,nsat ); /* rough range modulo 1 ms */
     i=encode_msm_rrate   (rtcm,i,rrate,nsat ); /* rough phase-range-rate */
-    
+
     /* encode msm signal data */
     i=encode_msm_psrng   (rtcm,i,psrng,ncell); /* fine pseudorange */
     i=encode_msm_phrng   (rtcm,i,phrng,ncell); /* fine phase-range */
@@ -2362,16 +2570,16 @@ static int encode_msm5(rtcm_t *rtcm, int sys, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode msm 6: full pseudorange and phaserange plus cnr (high-res) ---------*/
+/* encode MSM 6: full pseudorange and phaserange plus CNR (high-res) ---------*/
 static int encode_msm6(rtcm_t *rtcm, int sys, int sync)
 {
     double rrng[64],rrate[64],psrng[64],phrng[64],lock[64];
     float cnr[64];
-    unsigned char half[64];
+    uint8_t half[64];
     int i,nsat,ncell;
-    
+
     trace(3,"encode_msm6: sys=%d sync=%d\n",sys,sync);
-    
+
     /* encode msm header */
     if (!(i=encode_msm_head(6,rtcm,sys,sync,&nsat,&ncell,rrng,rrate,NULL,psrng,
                             phrng,NULL,lock,half,cnr))) {
@@ -2380,7 +2588,7 @@ static int encode_msm6(rtcm_t *rtcm, int sys, int sync)
     /* encode msm satellite data */
     i=encode_msm_int_rrng(rtcm,i,rrng ,nsat ); /* rough range integer ms */
     i=encode_msm_mod_rrng(rtcm,i,rrng ,nsat ); /* rough range modulo 1 ms */
-    
+
     /* encode msm signal data */
     i=encode_msm_psrng_ex(rtcm,i,psrng,ncell); /* fine pseudorange ext */
     i=encode_msm_phrng_ex(rtcm,i,phrng,ncell); /* fine phase-range ext */
@@ -2390,16 +2598,16 @@ static int encode_msm6(rtcm_t *rtcm, int sys, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode msm 7: full pseudorange, phaserange, phaserangerate and cnr (h-res) */
+/* encode MSM 7: full pseudorange, phaserange, phaserangerate and CNR (h-res) */
 static int encode_msm7(rtcm_t *rtcm, int sys, int sync)
 {
     double rrng[64],rrate[64],psrng[64],phrng[64],rate[64],lock[64];
     float cnr[64];
-    unsigned char info[64],half[64];
+    uint8_t info[64],half[64];
     int i,nsat,ncell;
-    
+
     trace(3,"encode_msm7: sys=%d sync=%d\n",sys,sync);
-    
+
     /* encode msm header */
     if (!(i=encode_msm_head(7,rtcm,sys,sync,&nsat,&ncell,rrng,rrate,info,psrng,
                             phrng,rate,lock,half,cnr))) {
@@ -2410,7 +2618,7 @@ static int encode_msm7(rtcm_t *rtcm, int sys, int sync)
     i=encode_msm_info    (rtcm,i,info ,nsat ); /* extended satellite info */
     i=encode_msm_mod_rrng(rtcm,i,rrng ,nsat ); /* rough range modulo 1 ms */
     i=encode_msm_rrate   (rtcm,i,rrate,nsat ); /* rough phase-range-rate */
-    
+
     /* encode msm signal data */
     i=encode_msm_psrng_ex(rtcm,i,psrng,ncell); /* fine pseudorange ext */
     i=encode_msm_phrng_ex(rtcm,i,phrng,ncell); /* fine phase-range ext */
@@ -2421,13 +2629,99 @@ static int encode_msm7(rtcm_t *rtcm, int sys, int sync)
     rtcm->nbit=i;
     return 1;
 }
-/* encode rtcm ver.3 message -------------------------------------------------*/
-extern int encode_rtcm3(rtcm_t *rtcm, int type, int sync)
+/* encode type 1230: GLONASS L1 and L2 code-phase biases ---------------------*/
+static int encode_type1230(rtcm_t *rtcm, int sync)
+{
+    int i=24,j,align,mask=15,bias[4];
+
+    trace(3,"encode_type1230: sync=%d\n",sync);
+
+    align=rtcm->sta.glo_cp_align;
+
+    for (j=0;j<4;j++) {
+        bias[j]=ROUND(rtcm->sta.glo_cp_bias[j]/0.02);
+        if (bias[j]<=-32768||bias[j]>32767) {
+            bias[j]=-32768; /* invalid value */
+        }
+    }
+    setbitu(rtcm->buff,i,12,1230       ); i+=12; /* message no */
+    setbitu(rtcm->buff,i,12,rtcm->staid); i+=12; /* station ID */
+    setbitu(rtcm->buff,i, 1,align      ); i+= 1; /* GLO code-phase bias ind */
+    setbitu(rtcm->buff,i, 3,0          ); i+= 3; /* reserved */
+    setbitu(rtcm->buff,i, 4,mask       ); i+= 4; /* GLO FDMA signals mask */
+    setbits(rtcm->buff,i,16,bias[0]    ); i+=16; /* GLO C1 code-phase bias */
+    setbits(rtcm->buff,i,16,bias[1]    ); i+=16; /* GLO P1 code-phase bias */
+    setbits(rtcm->buff,i,16,bias[2]    ); i+=16; /* GLO C2 code-phase bias */
+    setbits(rtcm->buff,i,16,bias[3]    ); i+=16; /* GLO P2 code-phase bias */
+    rtcm->nbit=i;
+    return 1;
+}
+/* encode type 4073: proprietary message Mitsubishi Electric -----------------*/
+static int encode_type4073(rtcm_t *rtcm, int subtype, int sync)
+{
+    (void)rtcm;
+    (void)sync;
+    trace(2,"rtcm3 4073: unsupported message subtype=%d\n",subtype);
+    return 0;
+}
+/* encode type 4076: proprietary message IGS ---------------------------------*/
+static int encode_type4076(rtcm_t *rtcm, int subtype, int sync)
+{
+    switch (subtype) {
+        case  21: return encode_ssr1(rtcm,SYS_GPS,subtype,sync);
+        case  22: return encode_ssr2(rtcm,SYS_GPS,subtype,sync);
+        case  23: return encode_ssr4(rtcm,SYS_GPS,subtype,sync);
+        case  24: return encode_ssr6(rtcm,SYS_GPS,subtype,sync);
+        case  25: return encode_ssr3(rtcm,SYS_GPS,subtype,sync);
+        case  26: return encode_ssr7(rtcm,SYS_GPS,subtype,sync);
+        case  27: return encode_ssr5(rtcm,SYS_GPS,subtype,sync);
+        case  41: return encode_ssr1(rtcm,SYS_GLO,subtype,sync);
+        case  42: return encode_ssr2(rtcm,SYS_GLO,subtype,sync);
+        case  43: return encode_ssr4(rtcm,SYS_GLO,subtype,sync);
+        case  44: return encode_ssr6(rtcm,SYS_GLO,subtype,sync);
+        case  45: return encode_ssr3(rtcm,SYS_GLO,subtype,sync);
+        case  46: return encode_ssr7(rtcm,SYS_GLO,subtype,sync);
+        case  47: return encode_ssr5(rtcm,SYS_GLO,subtype,sync);
+        case  61: return encode_ssr1(rtcm,SYS_GAL,subtype,sync);
+        case  62: return encode_ssr2(rtcm,SYS_GAL,subtype,sync);
+        case  63: return encode_ssr4(rtcm,SYS_GAL,subtype,sync);
+        case  64: return encode_ssr6(rtcm,SYS_GAL,subtype,sync);
+        case  65: return encode_ssr3(rtcm,SYS_GAL,subtype,sync);
+        case  66: return encode_ssr7(rtcm,SYS_GAL,subtype,sync);
+        case  67: return encode_ssr5(rtcm,SYS_GAL,subtype,sync);
+        case  81: return encode_ssr1(rtcm,SYS_QZS,subtype,sync);
+        case  82: return encode_ssr2(rtcm,SYS_QZS,subtype,sync);
+        case  83: return encode_ssr4(rtcm,SYS_QZS,subtype,sync);
+        case  84: return encode_ssr6(rtcm,SYS_QZS,subtype,sync);
+        case  85: return encode_ssr3(rtcm,SYS_QZS,subtype,sync);
+        case  86: return encode_ssr7(rtcm,SYS_QZS,subtype,sync);
+        case  87: return encode_ssr5(rtcm,SYS_QZS,subtype,sync);
+        case 101: return encode_ssr1(rtcm,SYS_CMP,subtype,sync);
+        case 102: return encode_ssr2(rtcm,SYS_CMP,subtype,sync);
+        case 103: return encode_ssr4(rtcm,SYS_CMP,subtype,sync);
+        case 104: return encode_ssr6(rtcm,SYS_CMP,subtype,sync);
+        case 105: return encode_ssr3(rtcm,SYS_CMP,subtype,sync);
+        case 106: return encode_ssr7(rtcm,SYS_CMP,subtype,sync);
+        case 107: return encode_ssr5(rtcm,SYS_CMP,subtype,sync);
+        case 121: return encode_ssr1(rtcm,SYS_SBS,subtype,sync);
+        case 122: return encode_ssr2(rtcm,SYS_SBS,subtype,sync);
+        case 123: return encode_ssr4(rtcm,SYS_SBS,subtype,sync);
+        case 124: return encode_ssr6(rtcm,SYS_SBS,subtype,sync);
+        case 125: return encode_ssr3(rtcm,SYS_SBS,subtype,sync);
+        case 126: return encode_ssr7(rtcm,SYS_SBS,subtype,sync);
+        case 127: return encode_ssr5(rtcm,SYS_SBS,subtype,sync);
+        case 201: return encode_ssr_iono_sph_harmonics(rtcm,SYS_NONE,subtype,sync);
+    }
+    trace(2,"rtcm3 4076: unsupported message subtype=%d\n",subtype);
+    return 0;
+}
+/* encode RTCM ver.3 message -------------------------------------------------*/
+extern int encode_rtcm3(rtcm_t *rtcm, int type, int subtype, int sync)
 {
     int ret=0;
-    
-    trace(3,"encode_rtcm3: type=%d sync=%d\n",type,sync);
-    
+
+    trace(3,"encode_rtcm3: type=%d subtype=%d sync=%d\n",type,subtype,sync);
+
     switch (type) {
         case 1001: ret=encode_type1001(rtcm,sync);     break;
         case 1002: ret=encode_type1002(rtcm,sync);     break;
@@ -2444,23 +2738,24 @@ extern int encode_rtcm3(rtcm_t *rtcm, int type, int sync)
         case 1019: ret=encode_type1019(rtcm,sync);     break;
         case 1020: ret=encode_type1020(rtcm,sync);     break;
         case 1033: ret=encode_type1033(rtcm,sync);     break;
+        case 1041: ret=encode_type1041(rtcm,sync);     break;
         case 1042: ret=encode_type1042(rtcm,sync);     break;
         case 1044: ret=encode_type1044(rtcm,sync);     break;
         case 1045: ret=encode_type1045(rtcm,sync);     break;
         case 1046: ret=encode_type1046(rtcm,sync);     break;
         case   63: ret=encode_type63  (rtcm,sync);     break; /* draft */
-        case 1057: ret=encode_ssr1(rtcm,SYS_GPS,sync); break;
-        case 1058: ret=encode_ssr2(rtcm,SYS_GPS,sync); break;
-        case 1059: ret=encode_ssr3(rtcm,SYS_GPS,sync); break;
-        case 1060: ret=encode_ssr4(rtcm,SYS_GPS,sync); break;
-        case 1061: ret=encode_ssr5(rtcm,SYS_GPS,sync); break;
-        case 1062: ret=encode_ssr6(rtcm,SYS_GPS,sync); break;
-        case 1063: ret=encode_ssr1(rtcm,SYS_GLO,sync); break;
-        case 1064: ret=encode_ssr2(rtcm,SYS_GLO,sync); break;
-        case 1065: ret=encode_ssr3(rtcm,SYS_GLO,sync); break;
-        case 1066: ret=encode_ssr4(rtcm,SYS_GLO,sync); break;
-        case 1067: ret=encode_ssr5(rtcm,SYS_GLO,sync); break;
-        case 1068: ret=encode_ssr6(rtcm,SYS_GLO,sync); break;
+        case 1057: ret=encode_ssr1(rtcm,SYS_GPS,0,sync); break;
+        case 1058: ret=encode_ssr2(rtcm,SYS_GPS,0,sync); break;
+        case 1059: ret=encode_ssr3(rtcm,SYS_GPS,0,sync); break;
+        case 1060: ret=encode_ssr4(rtcm,SYS_GPS,0,sync); break;
+        case 1061: ret=encode_ssr5(rtcm,SYS_GPS,0,sync); break;
+        case 1062: ret=encode_ssr6(rtcm,SYS_GPS,0,sync); break;
+        case 1063: ret=encode_ssr1(rtcm,SYS_GLO,0,sync); break;
+        case 1064: ret=encode_ssr2(rtcm,SYS_GLO,0,sync); break;
+        case 1065: ret=encode_ssr3(rtcm,SYS_GLO,0,sync); break;
+        case 1066: ret=encode_ssr4(rtcm,SYS_GLO,0,sync); break;
+        case 1067: ret=encode_ssr5(rtcm,SYS_GLO,0,sync); break;
+        case 1068: ret=encode_ssr6(rtcm,SYS_GLO,0,sync); break;
         case 1071: ret=encode_msm1(rtcm,SYS_GPS,sync); break;
         case 1072: ret=encode_msm2(rtcm,SYS_GPS,sync); break;
         case 1073: ret=encode_msm3(rtcm,SYS_GPS,sync); break;
@@ -2503,40 +2798,49 @@ extern int encode_rtcm3(rtcm_t *rtcm, int type, int sync)
         case 1125: ret=encode_msm5(rtcm,SYS_CMP,sync); break;
         case 1126: ret=encode_msm6(rtcm,SYS_CMP,sync); break;
         case 1127: ret=encode_msm7(rtcm,SYS_CMP,sync); break;
-        case 1240: ret=encode_ssr1(rtcm,SYS_GAL,sync); break;
-        case 1241: ret=encode_ssr2(rtcm,SYS_GAL,sync); break;
-        case 1242: ret=encode_ssr3(rtcm,SYS_GAL,sync); break;
-        case 1243: ret=encode_ssr4(rtcm,SYS_GAL,sync); break;
-        case 1244: ret=encode_ssr5(rtcm,SYS_GAL,sync); break;
-        case 1245: ret=encode_ssr6(rtcm,SYS_GAL,sync); break;
-        case 1246: ret=encode_ssr1(rtcm,SYS_QZS,sync); break;
-        case 1247: ret=encode_ssr2(rtcm,SYS_QZS,sync); break;
-        case 1248: ret=encode_ssr3(rtcm,SYS_QZS,sync); break;
-        case 1249: ret=encode_ssr4(rtcm,SYS_QZS,sync); break;
-        case 1250: ret=encode_ssr5(rtcm,SYS_QZS,sync); break;
-        case 1251: ret=encode_ssr6(rtcm,SYS_QZS,sync); break;
-        case 1252: ret=encode_ssr1(rtcm,SYS_SBS,sync); break;
-        case 1253: ret=encode_ssr2(rtcm,SYS_SBS,sync); break;
-        case 1254: ret=encode_ssr3(rtcm,SYS_SBS,sync); break;
-        case 1255: ret=encode_ssr4(rtcm,SYS_SBS,sync); break;
-        case 1256: ret=encode_ssr5(rtcm,SYS_SBS,sync); break;
-        case 1257: ret=encode_ssr6(rtcm,SYS_SBS,sync); break;
-        case 1258: ret=encode_ssr1(rtcm,SYS_CMP,sync); break;
-        case 1259: ret=encode_ssr2(rtcm,SYS_CMP,sync); break;
-        case 1260: ret=encode_ssr3(rtcm,SYS_CMP,sync); break;
-        case 1261: ret=encode_ssr4(rtcm,SYS_CMP,sync); break;
-        case 1262: ret=encode_ssr5(rtcm,SYS_CMP,sync); break;
-        case 1263: ret=encode_ssr6(rtcm,SYS_CMP,sync); break;
-        case   11: ret=encode_ssr7(rtcm,SYS_GPS,sync); break; /* tentative */
-        case   12: ret=encode_ssr7(rtcm,SYS_GAL,sync); break; /* tentative */
-        case   13: ret=encode_ssr7(rtcm,SYS_QZS,sync); break; /* tentative */
-        case   14: ret=encode_ssr7(rtcm,SYS_CMP,sync); break; /* tentative */
+        case 1131: ret=encode_msm1(rtcm,SYS_IRN,sync); break;
+        case 1132: ret=encode_msm2(rtcm,SYS_IRN,sync); break;
+        case 1133: ret=encode_msm3(rtcm,SYS_IRN,sync); break;
+        case 1134: ret=encode_msm4(rtcm,SYS_IRN,sync); break;
+        case 1135: ret=encode_msm5(rtcm,SYS_IRN,sync); break;
+        case 1136: ret=encode_msm6(rtcm,SYS_IRN,sync); break;
+        case 1137: ret=encode_msm7(rtcm,SYS_IRN,sync); break;
+        case 1230: ret=encode_type1230(rtcm,sync);     break;
+        case 1240: ret=encode_ssr1(rtcm,SYS_GAL,0,sync); break; /* draft */
+        case 1241: ret=encode_ssr2(rtcm,SYS_GAL,0,sync); break; /* draft */
+        case 1242: ret=encode_ssr3(rtcm,SYS_GAL,0,sync); break; /* draft */
+        case 1243: ret=encode_ssr4(rtcm,SYS_GAL,0,sync); break; /* draft */
+        case 1244: ret=encode_ssr5(rtcm,SYS_GAL,0,sync); break; /* draft */
+        case 1245: ret=encode_ssr6(rtcm,SYS_GAL,0,sync); break; /* draft */
+        case 1246: ret=encode_ssr1(rtcm,SYS_QZS,0,sync); break; /* draft */
+        case 1247: ret=encode_ssr2(rtcm,SYS_QZS,0,sync); break; /* draft */
+        case 1248: ret=encode_ssr3(rtcm,SYS_QZS,0,sync); break; /* draft */
+        case 1249: ret=encode_ssr4(rtcm,SYS_QZS,0,sync); break; /* draft */
+        case 1250: ret=encode_ssr5(rtcm,SYS_QZS,0,sync); break; /* draft */
+        case 1251: ret=encode_ssr6(rtcm,SYS_QZS,0,sync); break; /* draft */
+        case 1252: ret=encode_ssr1(rtcm,SYS_SBS,0,sync); break; /* draft */
+        case 1253: ret=encode_ssr2(rtcm,SYS_SBS,0,sync); break; /* draft */
+        case 1254: ret=encode_ssr3(rtcm,SYS_SBS,0,sync); break; /* draft */
+        case 1255: ret=encode_ssr4(rtcm,SYS_SBS,0,sync); break; /* draft */
+        case 1256: ret=encode_ssr5(rtcm,SYS_SBS,0,sync); break; /* draft */
+        case 1257: ret=encode_ssr6(rtcm,SYS_SBS,0,sync); break; /* draft */
+        case 1258: ret=encode_ssr1(rtcm,SYS_CMP,0,sync); break; /* draft */
+        case 1259: ret=encode_ssr2(rtcm,SYS_CMP,0,sync); break; /* draft */
+        case 1260: ret=encode_ssr3(rtcm,SYS_CMP,0,sync); break; /* draft */
+        case 1261: ret=encode_ssr4(rtcm,SYS_CMP,0,sync); break; /* draft */
+        case 1262: ret=encode_ssr5(rtcm,SYS_CMP,0,sync); break; /* draft */
+        case 1263: ret=encode_ssr6(rtcm,SYS_CMP,0,sync); break; /* draft */
+        case   11: ret=encode_ssr7(rtcm,SYS_GPS,0,sync); break; /* tentative */
+        case   12: ret=encode_ssr7(rtcm,SYS_GAL,0,sync); break; /* tentative */
+        case   13: ret=encode_ssr7(rtcm,SYS_QZS,0,sync); break; /* tentative */
+        case   14: ret=encode_ssr7(rtcm,SYS_CMP,0,sync); break; /* tentative */
+        case 4073: ret=encode_type4073(rtcm,subtype,sync); break;
+        case 4076: ret=encode_type4076(rtcm,subtype,sync); break;
     }
     if (ret>0) {
-        type-=1000;
-        if      (   1<=type&&type<= 299) rtcm->nmsg3[type    ]++; /* 1001-1299 */
-        else if (1000<=type&&type<=1099) rtcm->nmsg3[type-700]++; /* 2000-2099 */
-        else rtcm->nmsg3[0]++;
+        if      (1001<=type&&type<=1299) rtcm->nmsg3[type-1000]++; /*   1-299 */
+        else if (4070<=type&&type<=4099) rtcm->nmsg3[type-3770]++; /* 300-329 */
+        else rtcm->nmsg3[0]++; /* other */
     }
     return ret;
 }

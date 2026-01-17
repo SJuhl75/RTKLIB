@@ -215,7 +215,7 @@ static int res_iono(const obsd_t *obs, int n, const nav_t *nav,
         
         /* residuals of ionosphere (geometriy-free) LC */
         v[nv  ]=(L1-L2)-LG;
-#if 0
+#if RTK_DISABLED
         v[nv+1]=(P1-P2)-PG;
 #else
         v[nv+1]=0.0;
@@ -251,7 +251,7 @@ static void out_iono(gtime_t time, const ekf_t *ekf, const sstat_t *sstat,
                      FILE *fp)
 {
     double tow;
-    char id[64];
+    char id[8];
     int sat,week;
     
     tow=time2gpst(time,&week);

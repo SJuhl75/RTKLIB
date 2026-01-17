@@ -1,7 +1,7 @@
 /*------------------------------------------------------------------------------
-* rtklib.h : rtklib constants, types and function prototypes
+* rtklib.h : RTKLIB constants, types and function prototypes
 *
-*          Copyright (C) 2007-2019 by T.TAKASU, All rights reserved.
+*          Copyright (C) 2007-2020 by T.TAKASU, All rights reserved.
 *
 * options : -DENAGLO   enable GLONASS
 *           -DENAGAL   enable Galileo
@@ -11,11 +11,10 @@
 *           -DNFREQ=n  set number of obs codes/frequencies
 *           -DNEXOBS=n set number of extended obs codes
 *           -DMAXOBS=n set max number of obs data in an epoch
-*           -DEXTLEX   enable QZSS LEX extension
 *           -DWIN32    use WIN32 API
 *           -DWIN_DLL  generate library as Windows DLL
 *
-* version : $Revision: 1.1 $ $Date: 2008/07/17 21:48:06 $
+* version : $Revision:$ $Date:$
 * history : 2007/01/13 1.0  rtklib ver.1.0.0
 *           2007/03/20 1.1  rtklib ver.1.1.0
 *           2008/07/15 1.2  rtklib ver.2.1.0
@@ -27,9 +26,9 @@
 *           2010/07/29 1.8  rtklib ver.2.4.0
 *           2011/05/27 1.9  rtklib ver.2.4.1
 *           2013/03/28 1.10 rtklib ver.2.4.2
-*           2016/01/26 1.11 rtklib ver.2.4.3
 *	    2019/10/28 1.12 readded SiRF
-*-----------------------------------------------------------------------------*/
+*           2016/01/26 1.11 rtklib ver.2.4.3
+*           2020/11/30 1.11 rtklib ver.2.4.3 b34*-----------------------------------------------------------------------------*/
 #ifndef RTKLIB_H
 #define RTKLIB_H
 #include <stdio.h>
@@ -39,31 +38,47 @@
 #include <math.h>
 #include <time.h>
 #include <ctype.h>
+#include <stdint.h>
 #ifdef WIN32
 #include <winsock2.h>
 #include <windows.h>
 #else
 #include <pthread.h>
+#include <sys/select.h>
 #endif
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-#ifdef WIN_DLL
-#define EXPORT __declspec(dllexport) /* for Windows DLL */
+#ifdef _MSC_VER
+#ifdef WIN_DLL /* for Windows DLL */
+#define EXPORT __declspec(dllexport)
+#else
+#define EXPORT __declspec(dllimport)
+#endif
 #else
 #define EXPORT
 #endif
 #include <sys/types.h>	/* Necessary for ring buffer */
 
+#if (__STDC_VERSION__ >= 201710L)
+#define THREADLOCAL _Thread_local
+#elif defined(__GNUC__)
+#define THREADLOCAL __thread
+#elif defined(_MSC_VER)
+#define THREADLOCAL __declspec(__thread)
+#else
+#define THREADLOCAL
+#endif
+
 /* constants -----------------------------------------------------------------*/
 
-#define VER_RTKLIB  "demo5"             /* library version */
+#define VER_RTKLIB  "EX"             /* library version */
 
-#define PATCH_LEVEL "b33e"               /* patch level */
+#define PATCH_LEVEL "2.5.0"               /* patch level */
 
 #define COPYRIGHT_RTKLIB \
-            "Copyright (C) 2007-2019 T.Takasu\nAll rights reserved."
+            "Copyright (C) 2007-2020 T.Takasu\nAll rights reserved."
 
 #define PI          3.1415926535897932  /* pi */
 #define D2R         (PI/180.0)          /* deg to rad */
@@ -85,18 +100,20 @@ extern "C" {
 #define FREQL1      1.57542E9           /* L1/E1  frequency (Hz) */
 #define FREQL2      1.22760E9           /* L2     frequency (Hz) */
 #define FREQE5b     1.20714E9           /* E5b    frequency (Hz) */
-#define FREQL5      1.17645E9           /* L5/E5a frequency (Hz) */
-#define FREQE6      1.27875E9           /* E6/LEX frequency (Hz) */
+#define FREQL5      1.17645E9           /* L5/E5a/B2a frequency (Hz) */
+#define FREQL6      1.27875E9           /* E6/L6 frequency (Hz) */
 #define FREQE5ab    1.191795E9          /* E5a+b  frequency (Hz) */
 #define FREQs       2.492028E9           /* S      frequency (Hz) */
-#define FREQ1_CMP   1.561098E9          /* BeiDou B1 frequency (Hz) */
-#define FREQ2_CMP   1.20714E9           /* BeiDou B2 frequency (Hz) */
-#define FREQ3_CMP   1.26852E9           /* BeiDou B3 frequency (Hz) */
 #define FREQ1_GLO   1.60200E9           /* GLONASS G1 base frequency (Hz) */
 #define DFRQ1_GLO   0.56250E6           /* GLONASS G1 bias frequency (Hz/n) */
 #define FREQ2_GLO   1.24600E9           /* GLONASS G2 base frequency (Hz) */
 #define DFRQ2_GLO   0.43750E6           /* GLONASS G2 bias frequency (Hz/n) */
 #define FREQ3_GLO   1.202025E9          /* GLONASS G3 frequency (Hz) */
+#define FREQ1a_GLO  1.600995E9          /* GLONASS G1a frequency (Hz) */
+#define FREQ2a_GLO  1.248060E9          /* GLONASS G2a frequency (Hz) */
+#define FREQ1_CMP   1.561098E9          /* BDS B1I     frequency (Hz) */
+#define FREQ2_CMP   1.20714E9           /* BDS B2I/B2b frequency (Hz) */
+#define FREQ3_CMP   1.26852E9           /* BDS B3      frequency (Hz) */
 
 #define EFACT_GPS   1.0                 /* error factor: GPS */
 #define EFACT_GLO   1.5                 /* error factor: GLONASS */
@@ -116,6 +133,16 @@ extern "C" {
 #define SYS_IRN     0x40                /* navigation system: IRNS */
 #define SYS_LEO     0x80                /* navigation system: LEO */
 #define SYS_ALL     0xFF                /* navigation system: all */
+
+/* System codes used in rnxopt_t mask, tobs, shift, and nobs. */
+#define RNX_SYS_GPS 0                   /* Navigation system: GPS */
+#define RNX_SYS_GLO 1                   /* Navigation system: GLONASS */
+#define RNX_SYS_GAL 2                   /* Navigation system: Galileo */
+#define RNX_SYS_QZS 3                   /* Navigation system: QZSS */
+#define RNX_SYS_SBS 4                   /* Navigation system: SBAS */
+#define RNX_SYS_CMP 5                   /* Navigation system: BeiDou */
+#define RNX_SYS_IRN 6                   /* Navigation system: IRNS */
+#define RNX_NUMSYS  7
 
 #define TSYS_GPS    0                   /* time system: GPS time */
 #define TSYS_UTC    1                   /* time system: UTC */
@@ -164,8 +191,8 @@ extern "C" {
 #ifdef ENAQZS
 #define MINPRNQZS   193                 /* min satellite PRN number of QZSS */
 #define MAXPRNQZS   202                 /* max satellite PRN number of QZSS */
-#define MINPRNQZS_S 183                 /* min satellite PRN number of QZSS SAIF */
-#define MAXPRNQZS_S 191                 /* max satellite PRN number of QZSS SAIF */
+#define MINPRNQZS_S 183                 /* min satellite PRN number of QZSS L1S */
+#define MAXPRNQZS_S 191                 /* max satellite PRN number of QZSS L1S */
 #define NSATQZS     (MAXPRNQZS-MINPRNQZS+1) /* number of QZSS satellites */
 #define NSYSQZS     1
 #else
@@ -189,7 +216,7 @@ extern "C" {
 #endif
 #ifdef ENAIRN
 #define MINPRNIRN   1                   /* min satellite sat number of IRNSS */
-#define MAXPRNIRN   7                   /* max satellite sat number of IRNSS */
+#define MAXPRNIRN   14                  /* max satellite sat number of IRNSS */
 #define NSATIRN     (MAXPRNIRN-MINPRNIRN+1) /* number of IRNSS satellites */
 #define NSYSIRN     1
 #else
@@ -212,7 +239,7 @@ extern "C" {
 #define NSYS        (NSYSGPS+NSYSGLO+NSYSGAL+NSYSQZS+NSYSCMP+NSYSIRN+NSYSLEO) /* number of systems */
 
 #define MINPRNSBS   120                 /* min satellite PRN number of SBAS */
-#define MAXPRNSBS   142                 /* max satellite PRN number of SBAS */
+#define MAXPRNSBS   158                 /* max satellite PRN number of SBAS */
 #define NSATSBS     (MAXPRNSBS-MINPRNSBS+1) /* number of SBAS satellites */
 
 #define MAXSAT      (NSATGPS+NSATGLO+NSATGAL+NSATQZS+NSATCMP+NSATIRN+NSATSBS+NSATLEO)
@@ -220,7 +247,7 @@ extern "C" {
 #define MAXSTA      255
 
 #ifndef MAXOBS
-#define MAXOBS      64                  /* max number of obs in an epoch */
+#define MAXOBS      96                  /* max number of obs in an epoch */
 #endif
 #define MAXRCV      64                  /* max receiver number (1 to MAXRCV) */
 #define MAXOBSTYPE  64                  /* max number of obs type in RINEX */
@@ -234,6 +261,7 @@ extern "C" {
 #define MAXDTOE_GAL 14400.0             /* max time difference to Galileo Toe (s) */
 #define MAXDTOE_CMP 21600.0             /* max time difference to BeiDou Toe (s) */
 #define MAXDTOE_GLO 1800.0              /* max time difference to GLONASS Toe (s) */
+#define MAXDTOE_IRN 7200.0              /* max time difference to IRNSS Toe (s) */
 #define MAXDTOE_SBS 360.0               /* max time difference to SBAS Toe (s) */
 #define MAXDTOE_S   86400.0             /* max time difference to ephem toe (s) for other */
 #define MAXGDOP     300.0               /* max GDOP */
@@ -248,13 +276,14 @@ extern "C" {
 #define MAXBAND     10                  /* max SBAS band of IGP */
 #define MAXNIGP     201                 /* max number of IGP in SBAS band */
 #define MAXNGEO     4                   /* max number of GEO satellites */
-#define MAXCOMMENT  10                  /* max number of RINEX comments */
+#define MAXCOMMENT  100                 /* max number of RINEX comments */
 #define MAXSTRPATH  1024                /* max length of stream path */
 #define MAXSTRMSG   1024                /* max length of stream message */
 #define MAXSTRRTK   8                   /* max number of stream in RTK server */
 #define MAXSBSMSG   32                  /* max number of SBAS msg in RTK server */
-#define MAXSOLMSG   8191                /* max length of solution message */
-#define MAXRAWLEN   4096                /* max length of receiver raw message */
+#define MAXSOLLEN   512                 /* max line length of solution message */
+#define MAXSOLMSG   32768               /* max length of solution messages */
+#define MAXRAWLEN   16384               /* max length of receiver raw message */
 #define MAXERRMSG   4096                /* max length of error/warning message */
 #define MAXANT      64                  /* max length of station name/antenna type */
 #define MAXSOLBUF   256                 /* max number of solution buffer */
@@ -263,6 +292,11 @@ extern "C" {
 #define MAXLEAPS    64                  /* max number of leap seconds table */
 #define MAXGISLAYER 32                  /* max number of GIS data layers */
 #define MAXRCVCMD   4096                /* max length of receiver commands */
+#define MAX_CODE_BIASES 3               /* max # of different code biases per freq */
+#define MAX_CODE_BIAS_FREQS 2           /* max # of freqs supported for code biases  */
+#define MAX_ION_LAYERS 4                /* max number of ionosphere layers */
+#define MAX_SPH_HARM_COS_COEFF  156     /* max number of cos spherical harmonics coeffs ((n + 1) * (n + 2) / 2 - (n - m) * (n - m + 1) / 2) n=16, m=16 */
+#define MAX_SPH_HARM_SIN_COEFF  136     /* max number of sin spherical harmonics coeffs ((n + 1) * (n + 2) / 2 - (n - m) * (n - m + 1) / 2) - (n+1) n=16, m=16*/
 
 #define RNX2VER     2.10                /* RINEX ver.2 default output version */
 #define RNX3VER     3.00                /* RINEX ver.3 default output version */
@@ -271,65 +305,65 @@ extern "C" {
 #define OBSTYPE_CP  0x02                /* observation type: carrier-phase */
 #define OBSTYPE_DOP 0x04                /* observation type: doppler-freq */
 #define OBSTYPE_SNR 0x08                /* observation type: SNR */
-#define OBSTYPE_ALL 0xFF                /* observation type: all */
+#define OBSTYPE_ALL 0x0F                /* observation type: all */
 
-#define FREQTYPE_L1 0x01                /* frequency type: L1/E1 */
-#define FREQTYPE_L2 0x02                /* frequency type: L2/B1/E5b */
-#define FREQTYPE_L5 0x04                /* frequency type: L5/E5a/L3 */
-#define FREQTYPE_E6 0x08                /* frequency type: E6/LEX/B3 */
-#define FREQTYPE_E5ab 0x10              /* frequency type: E5(a+b) */
-#define FREQTYPE_S 0x20                 /* frequency type: S */
-#define FREQTYPE_ALL 0xFF               /* frequency type: all */
+#define FREQTYPE_L1 0x01                /* Frequency type: L1/G1/E1/B1 */
+#define FREQTYPE_L2 0x02                /* Frequency type: L2/G2/E5b/B2 */
+#define FREQTYPE_L3 0x04                /* Frequency type: L5/G3/E5a/B2a */
+#define FREQTYPE_L4 0x08                /* Frequency type: L6/E6/B3 */
+#define FREQTYPE_L5 0x10                /* Frequency type: E5ab/B1C/B1A */
+#define FREQTYPE_L6 0x20                /* Frequency type: B2ab */
+#define FREQTYPE_ALL 0x3F               /* Frequency type: all */
 
 #define CODE_NONE   0                   /* obs code: none or unknown */
 #define CODE_L1C    1                   /* obs code: L1C/A,G1C/A,E1C (GPS,GLO,GAL,QZS,SBS) */
-#define CODE_L1P    2                   /* obs code: L1P,G1P    (GPS,GLO) */
+#define CODE_L1P    2                   /* obs code: L1P,G1P,B1P (GPS,GLO,BDS) */
 #define CODE_L1W    3                   /* obs code: L1 Z-track (GPS) */
 #define CODE_L1Y    4                   /* obs code: L1Y        (GPS) */
 #define CODE_L1M    5                   /* obs code: L1M        (GPS) */
-#define CODE_L1N    6                   /* obs code: L1codeless (GPS) */
+#define CODE_L1N    6                   /* obs code: L1codeless,B1codeless (GPS,BDS) */
 #define CODE_L1S    7                   /* obs code: L1C(D)     (GPS,QZS) */
 #define CODE_L1L    8                   /* obs code: L1C(P)     (GPS,QZS) */
-#define CODE_L1E    9                   /* (not used) */
-#define CODE_L1A    10                  /* obs code: E1A        (GAL) */
+#define CODE_L1E    9                   /* obs code: L1C/B      (QZS) */
+#define CODE_L1A    10                  /* obs code: E1A,B1A    (GAL,BDS) */
 #define CODE_L1B    11                  /* obs code: E1B        (GAL) */
-#define CODE_L1X    12                  /* obs code: E1B+C,L1C(D+P) (GAL,QZS) */
-#define CODE_L1Z    13                  /* obs code: E1A+B+C,L1SAIF (GAL,QZS) */
+#define CODE_L1X    12                  /* obs code: E1B+C,L1C(D+P),B1D+P (GAL,QZS,BDS) */
+#define CODE_L1Z    13                  /* obs code: E1A+B+C,L1S (GAL,QZS) */
 #define CODE_L2C    14                  /* obs code: L2C/A,G1C/A (GPS,GLO) */
 #define CODE_L2D    15                  /* obs code: L2 L1C/A-(P2-P1) (GPS) */
 #define CODE_L2S    16                  /* obs code: L2C(M)     (GPS,QZS) */
 #define CODE_L2L    17                  /* obs code: L2C(L)     (GPS,QZS) */
-#define CODE_L2X    18                  /* obs code: L2C(M+L),B1I+Q (GPS,QZS,CMP) */
+#define CODE_L2X    18                  /* obs code: L2C(M+L),B1_2I+Q (GPS,QZS,BDS) */
 #define CODE_L2P    19                  /* obs code: L2P,G2P    (GPS,GLO) */
 #define CODE_L2W    20                  /* obs code: L2 Z-track (GPS) */
 #define CODE_L2Y    21                  /* obs code: L2Y        (GPS) */
 #define CODE_L2M    22                  /* obs code: L2M        (GPS) */
 #define CODE_L2N    23                  /* obs code: L2codeless (GPS) */
-#define CODE_L5I    24                  /* obs code: L5/E5aI    (GPS,GAL,QZS,SBS) */
-#define CODE_L5Q    25                  /* obs code: L5/E5aQ    (GPS,GAL,QZS,SBS) */
-#define CODE_L5X    26                  /* obs code: L5/E5aI+Q/L5B+C (GPS,GAL,QZS,IRN,SBS) */
-#define CODE_L7I    27                  /* obs code: E5bI,B2I   (GAL,CMP) */
-#define CODE_L7Q    28                  /* obs code: E5bQ,B2Q   (GAL,CMP) */
-#define CODE_L7X    29                  /* obs code: E5bI+Q,B2I+Q (GAL,CMP) */
-#define CODE_L6A    30                  /* obs code: E6A        (GAL) */
+#define CODE_L5I    24                  /* obs code: L5I,E5aI   (GPS,GAL,QZS,SBS) */
+#define CODE_L5Q    25                  /* obs code: L5Q,E5aQ   (GPS,GAL,QZS,SBS) */
+#define CODE_L5X    26                  /* obs code: L5I+Q,E5aI+Q,L5B+C,B2aD+P (GPS,GAL,QZS,IRN,SBS,BDS) */
+#define CODE_L7I    27                  /* obs code: E5bI,B2bI  (GAL,BDS) */
+#define CODE_L7Q    28                  /* obs code: E5bQ,B2bQ  (GAL,BDS) */
+#define CODE_L7X    29                  /* obs code: E5bI+Q,B2bI+Q (GAL,BDS) */
+#define CODE_L6A    30                  /* obs code: E6A,B3A    (GAL,BDS) */
 #define CODE_L6B    31                  /* obs code: E6B        (GAL) */
 #define CODE_L6C    32                  /* obs code: E6C        (GAL) */
-#define CODE_L6X    33                  /* obs code: E6B+C,LEXS+L,B3I+Q (GAL,QZS,CMP) */
-#define CODE_L6Z    34                  /* obs code: E6A+B+C    (GAL) */
-#define CODE_L6S    35                  /* obs code: LEXS       (QZS) */
-#define CODE_L6L    36                  /* obs code: LEXL       (QZS) */
-#define CODE_L8I    37                  /* obs code: E5(a+b)I   (GAL) */
-#define CODE_L8Q    38                  /* obs code: E5(a+b)Q   (GAL) */
-#define CODE_L8X    39                  /* obs code: E5(a+b)I+Q (GAL) */
-#define CODE_L2I    40                  /* obs code: B1I        (BDS) */
-#define CODE_L2Q    41                  /* obs code: B1Q        (BDS) */
+#define CODE_L6X    33                  /* obs code: E6B+C,LEXS+L,B3I+Q (GAL,QZS,BDS) */
+#define CODE_L6Z    34                  /* obs code: E6A+B+C,L6D+E (GAL,QZS) */
+#define CODE_L6S    35                  /* obs code: L6S        (QZS) */
+#define CODE_L6L    36                  /* obs code: L6L        (QZS) */
+#define CODE_L8I    37                  /* obs code: E5abI      (GAL) */
+#define CODE_L8Q    38                  /* obs code: E5abQ      (GAL) */
+#define CODE_L8X    39                  /* obs code: E5abI+Q,B2abD+P (GAL,BDS) */
+#define CODE_L2I    40                  /* obs code: B1_2I      (BDS) */
+#define CODE_L2Q    41                  /* obs code: B1_2Q      (BDS) */
 #define CODE_L6I    42                  /* obs code: B3I        (BDS) */
 #define CODE_L6Q    43                  /* obs code: B3Q        (BDS) */
 #define CODE_L3I    44                  /* obs code: G3I        (GLO) */
 #define CODE_L3Q    45                  /* obs code: G3Q        (GLO) */
 #define CODE_L3X    46                  /* obs code: G3I+Q      (GLO) */
-#define CODE_L1I    47                  /* obs code: B1I        (BDS) */
-#define CODE_L1Q    48                  /* obs code: B1Q        (BDS) */
+#define CODE_L1I    47                  /* obs code: B1I        (BDS) (obsolete) */
+#define CODE_L1Q    48                  /* obs code: B1Q        (BDS) (obsolete) */
 #define CODE_L5A    49                  /* obs code: L5A SPS    (IRN) */
 #define CODE_L5B    50                  /* obs code: L5B RS(D)  (IRN) */
 #define CODE_L5C    51                  /* obs code: L5C RS(P)  (IRN) */
@@ -337,7 +371,22 @@ extern "C" {
 #define CODE_L9B    53                  /* obs code: SB RS(D)   (IRN) */
 #define CODE_L9C    54                  /* obs code: SC RS(P)   (IRN) */
 #define CODE_L9X    55                  /* obs code: SB+C       (IRN) */
-#define MAXCODE     55                  /* max number of obs code */
+#define CODE_L1D    56                  /* obs code: B1D        (BDS) */
+#define CODE_L5D    57                  /* obs code: L5D(L5S),B2aD (QZS,BDS) */
+#define CODE_L5P    58                  /* obs code: L5P(L5S),B2aP (QZS,BDS) */
+#define CODE_L5Z    59                  /* obs code: L5D+P(L5S) (QZS) */
+#define CODE_L6E    60                  /* obs code: L6E        (QZS) */
+#define CODE_L7D    61                  /* obs code: B2bD       (BDS) */
+#define CODE_L7P    62                  /* obs code: B2bP       (BDS) */
+#define CODE_L7Z    63                  /* obs code: B2bD+P     (BDS) */
+#define CODE_L8D    64                  /* obs code: B2abD      (BDS) */
+#define CODE_L8P    65                  /* obs code: B2abP      (BDS) */
+#define CODE_L4A    66                  /* obs code: G1aL1OCd   (GLO) */
+#define CODE_L4B    67                  /* obs code: G1aL1OCd   (GLO) */
+#define CODE_L4X    68                  /* obs code: G1al1OCd+p (GLO) */
+#define CODE_L6D    69                  /* obs code: B3A(D)     (BDS) */
+#define CODE_L6P    70                  /* obs code: B3A(P)     (BDS) */
+#define MAXCODE     70                  /* max number of obs code */
 
 #define PMODE_SINGLE 0                  /* positioning mode: single */
 #define PMODE_DGPS   1                  /* positioning mode: DGPS/DGNSS */
@@ -349,9 +398,6 @@ extern "C" {
 #define PMODE_PPP_KINEMA 7              /* positioning mode: PPP-kinemaric */
 #define PMODE_PPP_STATIC 8              /* positioning mode: PPP-static */
 #define PMODE_PPP_FIXED 9               /* positioning mode: PPP-fixed */
-
-#define SOLT_XYZ    0                   /* solution type: x/y/z-ecef */
-#define SOLT_ENU    1                   /* solution type: e/n/u-baseline */
 
 #define SOLF_LLH    0                   /* solution format: lat/lon/height */
 #define SOLF_XYZ    1                   /* solution format: x/y/z-ecef */
@@ -367,8 +413,15 @@ extern "C" {
 #define SOLQ_DGPS   4                   /* solution status: DGPS/DGNSS */
 #define SOLQ_SINGLE 5                   /* solution status: single */
 #define SOLQ_PPP    6                   /* solution status: PPP */
-#define SOLQ_DR     7                   /* solution status: dead reconing */
+#define SOLQ_DR     7                   /* solution status: dead reckoning */
 #define MAXSOLQ     7                   /* max number of solution status */
+
+#define SOLTYPE_FORWARD  0              /* solution type: forward */
+#define SOLTYPE_BACKWARD 1              /* solution type: backward */
+#define SOLTYPE_COMBINED 2              /* solution type: combined */
+#define SOLTYPE_COMBINED_NORESET 3      /* solution type: combined no phase reset*/
+#define SOLMODE_SINGLE_DIR 0            /* single direction solution */
+#define SOLMODE_COMBINED 1              /* combined solution */
 
 #define TIMES_GPST  0                   /* time system: gps time */
 #define TIMES_UTC   1                   /* time system: utc */
@@ -381,32 +434,25 @@ extern "C" {
 #define IONOOPT_EST 4                   /* ionosphere option: estimation */
 #define IONOOPT_TEC 5                   /* ionosphere option: IONEX TEC model */
 #define IONOOPT_QZS 6                   /* ionosphere option: QZSS broadcast model */
-#define IONOOPT_LEX 7                   /* ionosphere option: QZSS LEX ionospehre */
-#define IONOOPT_STEC 8                  /* ionosphere option: SLANT TEC model */
+#define IONOOPT_GAL 7                   /* ionosphere option: Galileo Broadcast model */
+#define IONOOPT_SSR 9                   /* ionosphere option: SSR model */
 
 #define TROPOPT_OFF 0                   /* troposphere option: correction off */
 #define TROPOPT_SAAS 1                  /* troposphere option: Saastamoinen model */
 #define TROPOPT_SBAS 2                  /* troposphere option: SBAS model */
 #define TROPOPT_EST 3                   /* troposphere option: ZTD estimation */
 #define TROPOPT_ESTG 4                  /* troposphere option: ZTD+grad estimation */
-#define TROPOPT_ZTD 5                   /* troposphere option: ZTD correction */
 
 #define EPHOPT_BRDC 0                   /* ephemeris option: broadcast ephemeris */
 #define EPHOPT_PREC 1                   /* ephemeris option: precise ephemeris */
 #define EPHOPT_SBAS 2                   /* ephemeris option: broadcast + SBAS */
 #define EPHOPT_SSRAPC 3                 /* ephemeris option: broadcast + SSR_APC */
 #define EPHOPT_SSRCOM 4                 /* ephemeris option: broadcast + SSR_COM */
-#define EPHOPT_LEX  5                   /* ephemeris option: QZSS LEX ephemeris */
-
-#define WEIGHTOPT_ELEVATION 0           /* weighting option: elevation */
-#define WEIGHTOPT_SNR       1           /* weighting option: snr */  
 
 #define ARMODE_OFF  0                   /* AR mode: off */
 #define ARMODE_CONT 1                   /* AR mode: continuous */
 #define ARMODE_INST 2                   /* AR mode: instantaneous */
 #define ARMODE_FIXHOLD 3                /* AR mode: fix and hold */
-#define ARMODE_WLNL 4                   /* AR mode: wide lane/narrow lane */
-#define ARMODE_TCAR 5                   /* AR mode: triple carrier ar */
 
 #define GLO_ARMODE_OFF  0               /* GLO AR mode: off */
 #define GLO_ARMODE_ON 1                 /* GLO AR mode: on */
@@ -418,57 +464,78 @@ extern "C" {
 #define SBSOPT_ICORR 4                  /* SBAS option: ionosphere correction */
 #define SBSOPT_RANGE 8                  /* SBAS option: ranging */
 
-#define POSOPT_POS   0                  /* pos option: LLH/XYZ */
-#define POSOPT_SINGLE 1                 /* pos option: average of single pos */
-#define POSOPT_FILE  2                  /* pos option: read from pos file */
-#define POSOPT_RINEX 3                  /* pos option: rinex header pos */
-#define POSOPT_RTCM  4                  /* pos option: rtcm station pos */
-#define POSOPT_RAW   5                  /* pos option: raw station pos */
+#define POSOPT_POS_LLH 0                /* pos option: LLH */
+#define POSOPT_POS_XYZ 1                /* pos option: XYZ */
+#define POSOPT_SINGLE  2                /* pos option: average of single pos */
+#define POSOPT_FILE    3                /* pos option: read from pos file */
+#define POSOPT_RINEX   4                /* pos option: rinex header pos */
+#define POSOPT_RTCM    5                /* pos option: rtcm/raw station pos */
 
 #define STR_NONE     0                  /* stream type: none */
 #define STR_SERIAL   1                  /* stream type: serial */
 #define STR_FILE     2                  /* stream type: file */
 #define STR_TCPSVR   3                  /* stream type: TCP server */
 #define STR_TCPCLI   4                  /* stream type: TCP client */
-#define STR_NTRIPSVR 6                  /* stream type: NTRIP server */
-#define STR_NTRIPCLI 7                  /* stream type: NTRIP client */
-#define STR_FTP      8                  /* stream type: ftp */
-#define STR_HTTP     9                  /* stream type: http */
-#define STR_NTRIPC_S 10                 /* stream type: NTRIP caster server */
-#define STR_NTRIPC_C 11                 /* stream type: NTRIP caster client */
-#define STR_UDPSVR   12                 /* stream type: UDP server */
-#define STR_UDPCLI   13                 /* stream type: UDP server */
-#define STR_MEMBUF   14                 /* stream type: memory buffer */
+#define STR_NTRIPSVR 5                  /* stream type: NTRIP server */
+#define STR_NTRIPCLI 6                  /* stream type: NTRIP client */
+#define STR_FTP      7                  /* stream type: ftp */
+#define STR_HTTP     8                  /* stream type: http */
+#define STR_NTRIPCAS 9                  /* stream type: NTRIP caster */
+#define STR_UDPSVR   10                 /* stream type: UDP server */
+#define STR_UDPCLI   11                 /* stream type: UDP server */
+#define STR_MEMBUF   12                 /* stream type: memory buffer */
 
-#define STRFMT_RTCM2 0                  /* stream format: RTCM 2 */
-#define STRFMT_RTCM3 1                  /* stream format: RTCM 3 */
-#define STRFMT_OEM4  2                  /* stream format: NovAtel OEMV/4 */
-#define STRFMT_CNAV  3                  /* stream format: ComNav */
-#define STRFMT_UBX   4                  /* stream format: u-blox LEA-*T */
-#define STRFMT_SBP   5                  /* stream format: Swift Navigation SBP */
-#define STRFMT_CRES  6                  /* stream format: Hemisphere */
-#define STRFMT_STQ   7                  /* stream format: SkyTraq S1315F */
-#define STRFMT_GW10  8                  /* stream format: Furuno GW10 */
-#define STRFMT_JAVAD 9                  /* stream format: JAVAD GRIL/GREIS */
-#define STRFMT_NVS   10                 /* stream format: NVS NVC08C */
-#define STRFMT_BINEX 11                 /* stream format: BINEX */
-#define STRFMT_RT17  12                 /* stream format: Trimble RT17 */
-#define STRFMT_SEPT  13                 /* stream format: Septentrio */
-#define STRFMT_CMR   14                 /* stream format: CMR/CMR+ */
-#define STRFMT_TERSUS 15                /* stream format: TERSUS */
-#define STRFMT_LEXR  16                 /* stream format: Furuno LPY-10000 */
-#define STRFMT_RINEX 17                 /* stream format: RINEX */
-#define STRFMT_SP3   18                 /* stream format: SP3 */
-#define STRFMT_RNXCLK 19                /* stream format: RINEX CLK */
-#define STRFMT_SBAS  20                 /* stream format: SBAS messages */
-#define STRFMT_NMEA  21                 /* stream format: NMEA 0183 */
-#define STRFMT_SIRF  22			/* stream format: SiRF */
-#ifndef EXTLEX
+#define MAXRCVFMT      14                 /* max number of receiver format */
 #define MAXRCVFMT    15                 /* max number of receiver format */
-#else
 #define MAXRCVFMT    16
+#define STRFMT_BINEX   10                 /* stream format: BINEX */
+#define STRFMT_BINEX 11                 /* stream format: BINEX */
+#define STRFMT_CMR   14                 /* stream format: CMR/CMR+ */
+#define STRFMT_CNAV  3                  /* stream format: ComNav */
+#define STRFMT_CRES    6                  /* stream format: Hemisphere */
+#define STRFMT_CRES  6                  /* stream format: Hemisphere */
+#define STRFMT_GW10  8                  /* stream format: Furuno GW10 */
+#define STRFMT_JAVAD   8                  /* stream format: JAVAD GRIL/GREIS */
+#define STRFMT_JAVAD 9                  /* stream format: JAVAD GRIL/GREIS */
+#define STRFMT_LEXR  16                 /* stream format: Furuno LPY-10000 */
+#define STRFMT_NMEA    19                 /* stream format: NMEA 0183 */
+#define STRFMT_NMEA  21                 /* stream format: NMEA 0183 */
+#define STRFMT_NVS     9                  /* stream format: NVS NVC08C */
+#define STRFMT_NVS   10                 /* stream format: NVS NVC08C */
+#define STRFMT_OEM4    2                  /* stream format: NovAtel OEMV/4 */
+#define STRFMT_OEM4  2                  /* stream format: NovAtel OEMV/4 */
+#define STRFMT_RINEX   15                 /* stream format: RINEX */
+#define STRFMT_RINEX 17                 /* stream format: RINEX */
+#define STRFMT_RNXCLK  17                /* stream format: RINEX CLK */
+#define STRFMT_RNXCLK 19                /* stream format: RINEX CLK */
+#define STRFMT_RT17    11                 /* stream format: Trimble RT17 */
+#define STRFMT_RT17  12                 /* stream format: Trimble RT17 */
+#define STRFMT_RTCM2   0                  /* stream format: RTCM 2 */
+#define STRFMT_RTCM2 0                  /* stream format: RTCM 2 */
+#define STRFMT_RTCM3   1                  /* stream format: RTCM 3 */
+#define STRFMT_RTCM3 1                  /* stream format: RTCM 3 */
+#define STRFMT_SBAS    18                 /* stream format: SBAS messages */
+#define STRFMT_SBAS  20                 /* stream format: SBAS messages */
+#define STRFMT_SBP     5                  /* stream format: Swift Navigation SBP */
+#define STRFMT_SBP   5                  /* stream format: Swift Navigation SBP */
+#define STRFMT_SEPT    12                 /* stream format: Septentrio */
+#define STRFMT_SEPT  13                 /* stream format: Septentrio */
+#define STRFMT_SIRF  22			/* stream format: SiRF */
+#define STRFMT_SP3     16                 /* stream format: SP3 */
+#define STRFMT_SP3   18                 /* stream format: SP3 */
+#define STRFMT_STQ     7                  /* stream format: SkyTraq S1315F */
+#define STRFMT_STQ   7                  /* stream format: SkyTraq S1315F */
+#define STRFMT_TERSUS 15                /* stream format: TERSUS */
+#define STRFMT_UBX     4                  /* stream format: u-blox LEA-*T */
+#define STRFMT_UBX   4                  /* stream format: u-blox LEA-*T */
+#define STRFMT_UNICORE 14                /* stream format: UNICORE */
+#else
 #endif
-
+#ifndef EXTLEX
+/* #define STRFMT_CNAV    3 */            /* stream format: ComNav */
+/* #define STRFMT_TERSUS   13 */          /* stream format: TERSUS */
+/* Comnav currently not supported */
+/* Tersus currently not supported */
 #define STR_MODE_R  0x1                 /* stream mode: read */
 #define STR_MODE_W  0x2                 /* stream mode: write */
 #define STR_MODE_RW 0x3                 /* stream mode: read/write */
@@ -489,12 +556,10 @@ extern "C" {
 #define DLOPT_HOLDLST 0x08              /* download option: hold on listing file */
 
 #define LLI_SLIP    0x01                /* LLI: cycle-slip */
-#define LLI_HALFC   0x02                /* LLI: half-cycle not resovled */
+#define LLI_HALFC   0x02                /* LLI: half-cycle not resolved */
 #define LLI_BOCTRK  0x04                /* LLI: boc tracking of mboc signal */
 #define LLI_HALFA   0x40                /* LLI: half-cycle added */
 #define LLI_HALFS   0x80                /* LLI: half-cycle subtracted */
-
-#define IMUFMT_KVH  1                   /* imu data format KVH */
 
 #define P2_5        0.03125             /* 2^-5 */
 #define P2_6        0.015625            /* 2^-6 */
@@ -521,54 +586,72 @@ extern "C" {
 #define P2_50       8.881784197001252E-16 /* 2^-50 */
 #define P2_55       2.775557561562891E-17 /* 2^-55 */
 
+#define IDF036_SCALE  10.0f  /* SSR IONO Height scale factor */
+#define IDF039_SCALE  0.005f /* Scale factor for the sph. harmonic cosine coefficients */
+#define IDF040_SCALE  0.005f /* Scale factor for the sph. harmonic sine coefficients */
+
+#define IDF001_NBITS 3
+#define IDF002_NBITS 8
+#define IDF003_NBITS 20
+#define IDF004_NBITS 4
+#define IDF005_NBITS 1
+#define IDF007_NBITS 4
+#define IDF008_NBITS 16
+#define IDF009_NBITS 4
+#define IDF041_NBITS 9
+#define IDF035_NBITS 2
+#define IDF036_NBITS 8
+#define IDF037_NBITS 4
+#define IDF038_NBITS 4
+#define IDF039_NBITS 16
+#define IDF040_NBITS 16
+
+#define RETURN_CODE_DECODE_RTCM_SSR_ION 11
+
 #ifdef WIN32
-#define thread_t    HANDLE
-#define lock_t      CRITICAL_SECTION
-#define initlock(f) InitializeCriticalSection(f)
-#define lock(f)     EnterCriticalSection(f)
-#define unlock(f)   LeaveCriticalSection(f)
-#define FILEPATHSEP '\\'
+#define rtklib_thread_t    HANDLE
+#define rtklib_lock_t      CRITICAL_SECTION
+#define rtklib_initlock(f) InitializeCriticalSection(f)
+#define rtklib_lock(f)     EnterCriticalSection(f)
+#define rtklib_unlock(f)   LeaveCriticalSection(f)
+#define RTKLIB_FILEPATHSEP '\\'
+/* strtok_r not supported in Windows */
+#define strtok_r(str,delim,ptr) strtok(str,delim)
 #else
-#define thread_t    pthread_t
-#define lock_t      pthread_mutex_t
-#define initlock(f) pthread_mutex_init(f,NULL)
-#define lock(f)     pthread_mutex_lock(f)
-#define unlock(f)   pthread_mutex_unlock(f)
-#define FILEPATHSEP '/'
+#define rtklib_thread_t    pthread_t
+#define rtklib_lock_t      pthread_mutex_t
+#define rtklib_initlock(f) pthread_mutex_init(f,NULL)
+#define rtklib_lock(f)     pthread_mutex_lock(f)
+#define rtklib_unlock(f)   pthread_mutex_unlock(f)
+#define RTKLIB_FILEPATHSEP '/'
 #endif
 
 /* type definitions ----------------------------------------------------------*/
 
-#ifdef WIN32
 typedef struct {        /* time struct */
     time_t time;        /* time (s) expressed by standard time_t */
     double sec;         /* fraction of second under 1 s */
 } gtime_t;
-#else
-typedef struct {        /* time struct */
-    time_t time;        /* time (s) expressed by standard time_t */
-    __attribute__ ((aligned (8)))double sec; /* fraction of second under 1 s */
-} gtime_t;
-#endif /*WIN32*/
 
 typedef struct {        /* observation data record */
     gtime_t time;       /* receiver sampling time (GPST) */
-    gtime_t eventime;   /* time of event (GPST) */
-    int timevalid;      /* time is valid (Valid GNSS fix) for time mark */
-    unsigned char sat,rcv; /* satellite/receiver number */
-    unsigned char SNR [NFREQ+NEXOBS]; /* signal strength (0.25 dBHz) */
-    unsigned char LLI [NFREQ+NEXOBS]; /* loss of lock indicator */
-    unsigned char code[NFREQ+NEXOBS]; /* code indicator (CODE_???) */
-    unsigned char qualL[NFREQ+NEXOBS]; /* quality of carrier phase measurement */
-    unsigned char qualP[NFREQ+NEXOBS]; /* quality of pseudorange measurement */
-    unsigned char freq; /* GLONASS frequency channel (0-13) */
+    uint8_t sat,rcv;    /* satellite/receiver number */
+    uint8_t freq;       /* GLONASS frequency channel (0-13) */
+    uint8_t LLI[NFREQ+NEXOBS]; /* loss of lock indicator */
+    uint8_t code[NFREQ+NEXOBS]; /* code indicator (CODE_???) */
     double L[NFREQ+NEXOBS]; /* observation data carrier-phase (cycle) */
     double P[NFREQ+NEXOBS]; /* observation data pseudorange (m) */
-    float  D[NFREQ+NEXOBS]; /* observation data doppler frequency (Hz) */
+    float D[NFREQ+NEXOBS]; /* observation data doppler frequency (Hz) */
+    float SNR[NFREQ+NEXOBS]; /* signal strength (dBHz) */
+    float Lstd[NFREQ+NEXOBS]; /* stdev of carrier phase (cycles)  */
+    float Pstd[NFREQ+NEXOBS]; /* stdev of pseudorange (meters) */
+
+    int timevalid;      /* time is valid (Valid GNSS fix) for time mark */
+    gtime_t eventime;   /* time of event (GPST) */
 } obsd_t;
 
 typedef struct {        /* observation data */
-    int n,nmax;         /* number of obervation data/allocated */
+    int n,nmax;         /* number of observation data/allocated */
     int flag;           /* epoch flag (0:ok,1:power failure,>1:event flag) */
     int rcvcount;       /* count of rcv event */
     int tmcount;        /* time mark count */
@@ -643,19 +726,22 @@ typedef struct {        /* GPS/QZS/GAL broadcast ephemeris type */
     double toes;        /* Toe (s) in week */
     double fit;         /* fit interval (h) */
     double f0,f1,f2;    /* SV clock parameters (af0,af1,af2) */
-    double tgd[4];      /* group delay parameters */
+    double tgd[6];      /* group delay parameters */
                         /* GPS/QZS:tgd[0]=TGD */
-                        /* GAL    :tgd[0]=BGD E5a/E1,tgd[1]=BGD E5b/E1 */
-                        /* CMP    :tgd[0]=BGD1,tgd[1]=BGD2 */
+                        /* GAL:tgd[0]=BGD_E1E5a,tgd[1]=BGD_E1E5b */
+                        /* CMP:tgd[0]=TGD_B1I ,tgd[1]=TGD_B2I/B2b,tgd[2]=TGD_B1Cp */
+                        /*     tgd[3]=TGD_B2ap,tgd[4]=ISC_B1Cd   ,tgd[5]=ISC_B2ad */
     double Adot,ndot;   /* Adot,ndot for CNAV */
 } eph_t;
 
 typedef struct {        /* GLONASS broadcast ephemeris type */
     int sat;            /* satellite number */
     int iode;           /* IODE (0-6 bit of tb field) */
-    int frq;            /* satellite frequency number */
-    int svh,sva,age;    /* satellite health, accuracy, age of operation */
-    gtime_t toe;        /* epoch of epherides (gpst) */
+    int frq;            /* Satellite frequency number (-7 to 13) */
+    int svh;            // Extended SVH (bit 3:ln, bit 2:Cn_a, bit 1:Cn, bit 0:Bn)
+    int flags;          // Status flags (bits 7 8:M, bit 6:P4, bit 5:P3, bit 4:P2, bits 2 3:P1, bits 0 1:P)
+    int sva, age;       /* accuracy, age of operation */
+    gtime_t toe;        /* epoch of ephemerides (gpst) */
     gtime_t tof;        /* message frame time (gpst) */
     double pos[3];      /* satellite position (ecef) (m) */
     double vel[3];      /* satellite velocity (ecef) (m/s) */
@@ -694,10 +780,10 @@ typedef struct {        /* SBAS ephemeris type */
     double af0,af1;     /* satellite clock-offset/drift (s,s/s) */
 } seph_t;
 
-typedef struct {        /* norad two line element data type */
+typedef struct {        /* NORAD TLE data type */
     char name [32];     /* common name */
     char alias[32];     /* alias name */
-    char satno[16];     /* satellilte catalog number */
+    char satno[16];     /* satellite catalog number */
     char satclass;      /* classification */
     char desig[16];     /* international designator */
     gtime_t epoch;      /* element set epoch (UTC) */
@@ -715,9 +801,9 @@ typedef struct {        /* norad two line element data type */
     int rev;            /* revolution number at epoch */
 } tled_t;
 
-typedef struct {        /* norad two line element type */
+typedef struct {        /* NORAD TLE (two line element) type */
     int n,nmax;         /* number/max number of two line element data */
-    tled_t *data;       /* norad two line element data */
+    tled_t *data;       /* NORAD TLE data */
 } tle_t;
 
 typedef struct {        /* TEC grid type */
@@ -731,16 +817,10 @@ typedef struct {        /* TEC grid type */
     float *rms;         /* RMS values (tecu) */
 } tec_t;
 
-typedef struct {        /* satellite fcb data type */
-    gtime_t ts,te;      /* start/end time (GPST) */
-    double bias[MAXSAT][NFREQ]; /* fcb value   (cyc) */
-    double std [MAXSAT][NFREQ]; /* fcb std-dev (cyc) */
-} fcbd_t;
-
 typedef struct {        /* SBAS message type */
-    int week,tow;       /* receiption time */
-    int prn;            /* SBAS satellite PRN number */
-    unsigned char msg[29]; /* SBAS message (226bit) padded by 0 */
+    int week,tow;       /* reception time */
+    uint8_t prn,rcv;    /* SBAS satellite PRN,receiver number */
+    uint8_t msg[29];    /* SBAS message (226bit) padded by 0 */
 } sbsmsg_t;
 
 typedef struct {        /* SBAS messages type */
@@ -754,8 +834,8 @@ typedef struct {        /* SBAS fast correction type */
     double rrc;         /* range-rate correction (RRC) (m/s) */
     double dt;          /* range-rate correction delta-time (s) */
     int iodf;           /* IODF (issue of date fast corr) */
-    short udre;         /* UDRE+1 */
-    short ai;           /* degradation factor indicator */
+    int16_t udre;       /* UDRE+1 */
+    int16_t ai;         /* degradation factor indicator */
 } sbsfcorr_t;
 
 typedef struct {        /* SBAS long term satellite error correction type */
@@ -781,16 +861,16 @@ typedef struct {        /* SBAS satellite corrections type */
 
 typedef struct {        /* SBAS ionospheric correction type */
     gtime_t t0;         /* correction time */
-    short lat,lon;      /* latitude/longitude (deg) */
-    short give;         /* GIVI+1 */
+    int16_t lat,lon;    /* latitude/longitude (deg) */
+    int16_t give;       /* GIVI+1 */
     float delay;        /* vertical delay estimate (m) */
 } sbsigp_t;
 
 typedef struct {        /* IGP band type */
-    short x;            /* longitude/latitude (deg) */
-    const short *y;     /* latitudes/longitudes (deg) */
-    unsigned char bits; /* IGP mask start bit */
-    unsigned char bite; /* IGP mask end bit */
+    int16_t x;          /* longitude/latitude (deg) */
+    const int16_t *y;   /* latitudes/longitudes (deg) */
+    uint8_t bits;       /* IGP mask start bit */
+    uint8_t bite;       /* IGP mask end bit */
 } sbsigpband_t;
 
 typedef struct {        /* SBAS ionospheric corrections type */
@@ -807,6 +887,21 @@ typedef struct {        /* DGPS/GNSS correction type */
     double udre;        /* UDRE */
 } dgps_t;
 
+typedef struct {        /* ionosphere spherical harmonics type */
+    float height_km;             /* height of spherical harmonics */
+    int n_degree;              /* degree of spherical harmonics */
+    int m_order;              /* order of spherical harmonics */
+    double cos_coeff[MAX_SPH_HARM_COS_COEFF];  /* cosine coefficients, ordered as C00,C10,C20,C30;C11,C21,C31;C22,C32 for N=3 and M=2*/
+    double sin_coeff[MAX_SPH_HARM_SIN_COEFF];  /* sine coefficients, ordered as S11,S21,S31;S22,S32 for N=3 and M=2*/
+} ionlayer_sphharm_t;
+
+typedef struct {
+    int ref_epoch_s; /* reference epoch time (s) */
+    int update_interval_s; /* update interval*/
+    int n_layers; /* number of layers */
+    ionlayer_sphharm_t ionlayers_sph_harm[MAX_ION_LAYERS]; /* ionosphere spherical harmonics */
+} ssr_ion_t;
+
 typedef struct {        /* SSR correction type */
     gtime_t t0[6];      /* epoch time (GPST) {eph,clk,hrclk,ura,bias,pbias} */
     double udi[6];      /* SSR update interval (s) */
@@ -818,75 +913,13 @@ typedef struct {        /* SSR correction type */
     double deph [3];    /* delta orbit {radial,along,cross} (m) */
     double ddeph[3];    /* dot delta orbit {radial,along,cross} (m/s) */
     double dclk [3];    /* delta clock {c0,c1,c2} (m,m/s,m/s^2) */
-    double hrclk;       /* high-rate clock corection (m) */
+    double hrclk;       /* high-rate clock correction (m) */
     float  cbias[MAXCODE]; /* code biases (m) */
     double pbias[MAXCODE]; /* phase biases (m) */
     float  stdpb[MAXCODE]; /* std-dev of phase biases (m) */
     double yaw_ang,yaw_rate; /* yaw angle and yaw rate (deg,deg/s) */
-    unsigned char update; /* update flag (0:no update,1:update) */
+    uint8_t update;     /* update flag (0:no update,1:update) */
 } ssr_t;
-
-typedef struct {        /* QZSS LEX message type */
-    int prn;            /* satellite PRN number */
-    int type;           /* message type */
-    int alert;          /* alert flag */
-    unsigned char stat; /* signal tracking status */
-    unsigned char snr;  /* signal C/N0 (0.25 dBHz) */
-    unsigned int ttt;   /* tracking time (ms) */
-    unsigned char msg[212]; /* LEX message data part 1695 bits */
-} lexmsg_t;
-
-typedef struct {        /* QZSS LEX messages type */
-    int n,nmax;         /* number of LEX messages and allocated */
-    lexmsg_t *msgs;     /* LEX messages */
-} lex_t;
-
-typedef struct {        /* QZSS LEX ephemeris type */
-    gtime_t toe;        /* epoch time (GPST) */
-    gtime_t tof;        /* message frame time (GPST) */
-    int sat;            /* satellite number */
-    unsigned char health; /* signal health (L1,L2,L1C,L5,LEX) */
-    unsigned char ura;  /* URA index */
-    double pos[3];      /* satellite position (m) */
-    double vel[3];      /* satellite velocity (m/s) */
-    double acc[3];      /* satellite acceleration (m/s2) */
-    double jerk[3];     /* satellite jerk (m/s3) */
-    double af0,af1;     /* satellite clock bias and drift (s,s/s) */
-    double tgd;         /* TGD */
-    double isc[8];      /* ISC */
-} lexeph_t;
-
-typedef struct {        /* QZSS LEX ionosphere correction type */
-    gtime_t t0;         /* epoch time (GPST) */
-    double tspan;       /* valid time span (s) */
-    double pos0[2];     /* reference position {lat,lon} (rad) */
-    double coef[3][2];  /* coefficients lat x lon (3 x 2) */
-} lexion_t;
-
-typedef struct {        /* stec data type */
-    gtime_t time;       /* time (GPST) */
-    unsigned char sat;  /* satellite number */
-    double ion;         /* slant ionos delay (m) */
-    float std;          /* std-dev (m) */
-    float azel[2];      /* azimuth/elevation (rad) */
-    unsigned char flag; /* fix flag */
-} stec_t;
-
-typedef struct {        /* trop data type */
-    gtime_t time;       /* time (GPST) */
-    double trp[3];      /* zenith tropos delay/gradient (m) */
-    float std[3];       /* std-dev (m) */
-} trop_t;
-
-typedef struct {        /* ppp corrections type */
-    int nsta;           /* number of stations */
-    char stas[MAXSTA][8]; /* station names */
-    double rr[MAXSTA][3]; /* station ecef positions (m) */
-    int ns[MAXSTA],nsmax[MAXSTA]; /* number of stec data */
-    int nt[MAXSTA],ntmax[MAXSTA]; /* number of trop data */
-    stec_t *stec[MAXSTA]; /* stec data */
-    trop_t *trop[MAXSTA]; /* trop data */
-} pppcorr_t;
 
 typedef struct {        /* navigation data type */
     int n,nmax;         /* number of broadcast ephemeris */
@@ -896,48 +929,43 @@ typedef struct {        /* navigation data type */
     int nc,ncmax;       /* number of precise clock */
     int na,namax;       /* number of almanac data */
     int nt,ntmax;       /* number of tec grid data */
-    int nf,nfmax;       /* number of satellite fcb data */
-    eph_t *eph;         /* GPS/QZS/GAL ephemeris */
+    eph_t *eph;         /* GPS/QZS/GAL/BDS/IRN ephemeris */
     geph_t *geph;       /* GLONASS ephemeris */
     seph_t *seph;       /* SBAS ephemeris */
     peph_t *peph;       /* precise ephemeris */
     pclk_t *pclk;       /* precise clock */
     alm_t *alm;         /* almanac data */
     tec_t *tec;         /* tec grid data */
-    fcbd_t *fcb;        /* satellite fcb data */
     erp_t  erp;         /* earth rotation parameters */
-    double utc_gps[4];  /* GPS delta-UTC parameters {A0,A1,T,W} */
-    double utc_glo[4];  /* GLONASS UTC GPS time parameters */
-    double utc_gal[4];  /* Galileo UTC GPS time parameters */
-    double utc_qzs[4];  /* QZS UTC GPS time parameters */
-    double utc_cmp[4];  /* BeiDou UTC parameters */
-    double utc_irn[4];  /* IRNSS UTC parameters */
+    double utc_gps[8];  /* GPS delta-UTC parameters {A0,A1,Tot,WNt,dt_LS,WN_LSF,DN,dt_LSF} */
+    double utc_glo[8];  /* GLONASS UTC time parameters {tau_C,tau_GPS} */
+    double utc_gal[8];  /* Galileo UTC parameters */
+    double utc_qzs[8];  /* QZS UTC parameters */
+    double utc_cmp[8];  /* BeiDou UTC parameters */
+    double utc_irn[9];  /* IRNSS UTC parameters {A0,A1,Tot,...,dt_LSF,A2} */
     double utc_sbs[4];  /* SBAS UTC parameters */
     double ion_gps[8];  /* GPS iono model parameters {a0,a1,a2,a3,b0,b1,b2,b3} */
     double ion_gal[4];  /* Galileo iono model parameters {ai0,ai1,ai2,0} */
     double ion_qzs[8];  /* QZSS iono model parameters {a0,a1,a2,a3,b0,b1,b2,b3} */
     double ion_cmp[8];  /* BeiDou iono model parameters {a0,a1,a2,a3,b0,b1,b2,b3} */
     double ion_irn[8];  /* IRNSS iono model parameters {a0,a1,a2,a3,b0,b1,b2,b3} */
-    int leaps;          /* leap seconds (s) */
-    double lam[MAXSAT][NFREQ]; /* carrier wave lengths (m) */
-    double cbias[MAXSAT][3]; /* satellite dcb (0:p1-p2,1:p1-c1,2:p2-c2) (m) */
-    double rbias[MAXRCV][2][3]; /* receiver dcb (0:p1-p2,1:p1-c1,2:p2-c2) (m) */
-    double wlbias[MAXSAT];   /* wide-lane bias (cycle) */
-    double glo_cpbias[4];    /* glonass code-phase bias {1C,1P,2C,2P} (m) */
-    char glo_fcn[MAXPRNGLO+1]; /* glonass frequency channel number + 8 */
+    int glo_fcn[32];    /* GLONASS FCN + 8 */
+    double cbias[MAXSAT][MAX_CODE_BIAS_FREQS][MAX_CODE_BIASES]; /* satellite DCB [0:P1-C1,1:P2-C2][code] (m) */
+    double rbias[MAXRCV][MAX_CODE_BIAS_FREQS][MAX_CODE_BIASES]; /* receiver DCB (0:P1-P2,1:P1-C1,2:P2-C2) (m) */
     pcv_t pcvs[MAXSAT]; /* satellite antenna pcv */
     sbssat_t sbssat;    /* SBAS satellite corrections */
     sbsion_t sbsion[MAXBAND+1]; /* SBAS ionosphere corrections */
     dgps_t dgps[MAXSAT]; /* DGPS corrections */
     ssr_t ssr[MAXSAT];  /* SSR corrections */
-    lexeph_t lexeph[MAXSAT]; /* LEX ephemeris */
-    lexion_t lexion;    /* LEX ionosphere correction */
-    pppcorr_t pppcorr;  /* ppp corrections */
+    ssr_ion_t ssr_ion;  /* SSR ionosphere corrections */
 } nav_t;
 
 typedef struct {        /* station parameter type */
     char name   [MAXANT]; /* marker name */
-    char marker [MAXANT]; /* marker number */
+    char markerno[MAXANT]; /* marker number */
+    char markertype[MAXANT]; /* marker type */
+    char observer[MAXANT]; /* Observer */
+    char agency[MAXANT];  /* Agency */
     char antdes [MAXANT]; /* antenna descriptor */
     char antsno [MAXANT]; /* antenna serial number */
     char rectype[MAXANT]; /* receiver type descriptor */
@@ -949,6 +977,8 @@ typedef struct {        /* station parameter type */
     double pos[3];      /* station position (ecef) (m) */
     double del[3];      /* antenna position delta (e/n/u or x/y/z) (m) */
     double hgt;         /* antenna height (m) */
+    int glo_cp_align;   /* GLONASS code-phase alignment (0:no,1:yes) */
+    double glo_cp_bias[4]; /* GLONASS code-phase biases {1C,1P,2C,2P} (m) */
 } sta_t;
 
 typedef struct {        /* solution type */
@@ -961,16 +991,20 @@ typedef struct {        /* solution type */
                         /* {c_ee,c_nn,c_uu,c_en,c_nu,c_ue} */
     float  qv[6];       /* velocity variance/covariance (m^2/s^2) */
     double dtr[6];      /* receiver clock bias to time systems (s) */
-    unsigned char type; /* type (0:xyz-ecef,1:enu-baseline) */
-    unsigned char stat; /* solution status (SOLQ_???) */
-    unsigned char ns;   /* number of valid satellites */
+    uint8_t type;       /* type (0:xyz-ecef,1:enu-baseline) */
+    uint8_t stat;       /* solution status (SOLQ_???) */
+    uint8_t ns;         /* number of valid satellites */
     float age;          /* age of differential (s) */
-    float ratio;        /* AR ratio factor for valiation */
-    float ratio_pr;	/* F-Check Probability */
     float prev_ratio1;   /* previous initial AR ratio factor for validation */
+    float prev_ratio1;  /* previous initial AR ratio factor for validation */
     float prev_ratio2;   /* previous final AR ratio factor for validation */
+    float prev_ratio2;  /* previous final AR ratio factor for validation */
+    float ratio;        /* AR ratio factor for valiation */
+    float ratio;        /* AR ratio factor for validation */
+    float ratio_pr;	/* F-Check Probability */
     float thres;        /* AR ratio threshold for valiation */
-} sol_t;
+    float thres;        /* AR ratio threshold for validation */
+    int refstationid;   /* ref station ID */} sol_t;
 
 typedef struct {        /* solution buffer type */
     int n,nmax;         /* number of solution/max number of buffer */
@@ -979,7 +1013,7 @@ typedef struct {        /* solution buffer type */
     gtime_t time;       /* current solution time */
     sol_t *data;        /* solution data */
     double rb[3];       /* reference position {x,y,z} (ecef) (m) */
-    unsigned char buff[MAXSOLMSG+1]; /* message buffer */
+    uint8_t buff[MAXSOLLEN+1]; /* message line buffer */
     int nb;             /* number of byte in message buffer */
 } solbuf_t;
 
@@ -1001,17 +1035,17 @@ typedef struct {
 
 typedef struct {        /* solution status type */
     gtime_t time;       /* time (GPST) */
-    unsigned char sat;  /* satellite number */
-    unsigned char frq;  /* frequency (1:L1,2:L2,...) */
+    uint8_t sat;        /* satellite number */
+    uint8_t frq;        /* frequency (1:L1,2:L2,...) */
     float az,el;        /* azimuth/elevation angle (rad) */
     float resp;         /* pseudorange residual (m) */
     float resc;         /* carrier-phase residual (m) */
-    unsigned char flag; /* flags: (vsat<<5)+(slip<<3)+fix */
-    unsigned char snr;  /* signal strength (0.25 dBHz) */
-    unsigned short lock;  /* lock counter */
-    unsigned short outc;  /* outage counter */
-    unsigned short slipc; /* slip counter */
-    unsigned short rejc;  /* reject counter */
+    uint8_t flag;       /* flags: (vsat<<5)+(slip<<3)+fix */
+    float snr;          /* signal strength (dBHz) */
+    uint16_t lock;      /* lock counter */
+    uint16_t outc;      /* outage counter */
+    uint16_t slipc;     /* slip counter */
+    uint16_t rejc;      /* reject counter */
 } solstat_t;
 
 typedef struct {        /* solution status buffer type */
@@ -1031,42 +1065,46 @@ typedef struct {        /* RTCM control struct type */
     sta_t sta;          /* station parameters */
     dgps_t *dgps;       /* output of dgps corrections */
     ssr_t ssr[MAXSAT];  /* output of ssr corrections */
+    ssr_ion_t ssr_ion;  /* ionosphere SSR correction */
     char msg[128];      /* special message */
     char msgtype[256];  /* last message type */
-    char msmtype[6][128]; /* msm signal types */
+    char msmtype[7][128]; /* msm signal types */
     int obsflag;        /* obs data complete flag (1:ok,0:not complete) */
-    int ephsat;         /* update satellite of ephemeris */
+    int ephsat;         /* input ephemeris satellite number */
+    int ephset;         /* input ephemeris set (0-1) */
     double cp[MAXSAT][NFREQ+NEXOBS]; /* carrier-phase measurement */
-    unsigned short lock[MAXSAT][NFREQ+NEXOBS]; /* lock time */
-    unsigned short loss[MAXSAT][NFREQ+NEXOBS]; /* loss of lock count */
+    uint16_t lock[MAXSAT][NFREQ+NEXOBS]; /* lock time */
+    uint16_t loss[MAXSAT][NFREQ+NEXOBS]; /* loss of lock count */
     gtime_t lltime[MAXSAT][NFREQ+NEXOBS]; /* last lock time */
-    int nbyte;          /* number of bytes in message buffer */ 
-    int nbit;           /* number of bits in word buffer */ 
+    int nbyte;          /* number of bytes in message buffer */
+    int nbyte_invalid;  /* number of bytes in invalid message, used to rewind buffer */
+    int nbit;           /* number of bits in word buffer */
     int len;            /* message length (bytes) */
-    unsigned char buff[1200]; /* message buffer */
-    unsigned int word;  /* word buffer for rtcm 2 */
-    unsigned int nmsg2[100]; /* message count of RTCM 2 (1-99:1-99,0:other) */
-    unsigned int nmsg3[400]; /* message count of RTCM 3 (1-299:1001-1299,300-399:2000-2099,0:ohter) */
+    uint8_t buff[1200]; /* message buffer */
+    uint32_t word;      /* word buffer for rtcm 2 */
+    uint32_t nmsg2[100]; /* message count of RTCM 2 (1-99:1-99,0:other) */
+    uint32_t nmsg3[400]; /* message count of RTCM 3 (1-299:1001-1299,300-329:4070-4099,0:other) */
     char opt[256];      /* RTCM dependent options */
 } rtcm_t;
 
-typedef struct {        /* rinex control struct type */
+typedef struct {        /* RINEX control struct type */
     gtime_t time;       /* message time */
-    double ver;         /* rinex version */
-    char   type;        /* rinex file type ('O','N',...) */
+    double ver;         /* RINEX version */
+    char   type;        /* RINEX file type ('O','N',...) */
     int    sys;         /* navigation system */
     int    tsys;        /* time system */
-    char   tobs[7][MAXOBSTYPE][4]; /* rinex obs types */
+    char   tobs[RNX_NUMSYS][MAXOBSTYPE][4]; /* rinex obs types */
     obs_t  obs;         /* observation data */
     nav_t  nav;         /* navigation data */
     sta_t  sta;         /* station info */
-    int    ephsat;      /* ephemeris satellite number */
+    int    ephsat;      /* input ephemeris satellite number */
+    int    ephset;      /* input ephemeris set (0-1) */
     char   opt[256];    /* rinex dependent options */
 } rnxctr_t;
 
-typedef struct {        /* download url type */
+typedef struct {        /* download URL type */
     char type[32];      /* data type */
-    char path[1024];    /* url path */
+    char path[1024];    /* URL path */
     char dir [1024];    /* local directory */
     double tint;        /* time interval (s) */
 } url_t;
@@ -1078,23 +1116,15 @@ typedef struct {        /* option type */
     const char *comment; /* option comment/enum labels/unit */
 } opt_t;
 
-typedef struct {        /* extended receiver error model */
-    int ena[4];         /* model enabled */
-    double cerr[4][NFREQ*2]; /* code errors (m) */
-    double perr[4][NFREQ*2]; /* carrier-phase errors (m) */
-    double gpsglob[NFREQ]; /* gps-glonass h/w bias (m) */
-    double gloicb [NFREQ]; /* glonass interchannel bias (m/fn) */
-} exterr_t;
-
 typedef struct {        /* SNR mask type */
     int ena[2];         /* enable flag {rover,base} */
-    double mask[NFREQ][9]; /* mask (dBHz) at 5,10,...85 deg */
+    double mask[MAXFREQ][9]; /* mask (dBHz) at 5,10,...85 deg */
 } snrmask_t;
 
 typedef struct {        /* processing options type */
     int mode;           /* positioning mode (PMODE_???) */
     int soltype;        /* solution type (0:forward,1:backward,2:combined) */
-    int nf;             /* number of frequencies (1:L1,2:L1+L2,3:L1+L2+L3,4:L1+L2+L3+L4) */
+    int nf;             /* number of frequencies (1:L1,2:L1+L2,3:L1+L2+L5) */
     int navsys;         /* navigation system */
     double elmin;       /* elevation mask angle (rad) */
     snrmask_t snrmask;  /* SNR mask */
@@ -1110,12 +1140,11 @@ typedef struct {        /* processing options type */
     int minholdsats;    /* min sats to hold integer ambiguities */
     int mindropsats;    /* min sats to drop sats in AR */
     int minfix;         /* min fix count to hold ambiguity */
-    int rcvstds;        /* use stdev estimates from receiver to adjust measurement variances */
     int armaxiter;      /* max iteration to resolve ambiguity */
     int ionoopt;        /* ionosphere option (IONOOPT_???) */
     int tropopt;        /* troposphere option (TROPOPT_???) */
-    int dynamics;       /* dynamics model (0:none,1:velociy,2:accel) */
-    int tidecorr;       /* earth tide correction (0:off,1:solid,2:solid+otl+pole) */
+    int dynamics;       /* dynamics model (0:none,1:velocity,2:accel) */
+    int tidecorr;       /* earth tide correction (0:off+1:solid+2:otl+4:spole) */
     int niter;          /* number of filter iteration */
     int codesmooth;     /* code smoothing window size (0:none) */
     int intpref;        /* interpolate reference obs (for post mission) */
@@ -1125,13 +1154,9 @@ typedef struct {        /* processing options type */
     int refpos;         /* base position for relative mode */
                         /* (0:pos in prcopt,  1:average of single pos, */
                         /*  2:read from file, 3:rinex header, 4:rtcm pos) */
-    int weightmode;     /* weighting option (WEIGHTOPT_??) */
-    double eratio[NFREQ]; /* code/phase error ratio */
-    double err[6];      /* measurement error factor */
-                        /* [0]:reserved */
-                        /* [1-3]:error factor a/b/c of phase (m) */
-                        /* [4]:doppler frequency (hz) */
-                        /* [5]: snr max value (dB.Hz) */
+    double eratio[MAXFREQ]; /* code/phase error ratio */
+    double err[8];      /* observation error terms */
+                        /* [reserved,constant,elevation,baseline,doppler,snr-max,snr, rcv_std] */
     double std[3];      /* initial-state std [0]bias,[1]iono [2]trop */
     double prn[6];      /* process-noise std [0]bias,[1]iono [2]trop [3]acch [4]accv [5] pos */
     double sclkstab;    /* satellite clock stability (sec/sec) */
@@ -1139,27 +1164,26 @@ typedef struct {        /* processing options type */
     double elmaskar;    /* elevation mask of AR for rising satellite (deg) */
     double elmaskhold;  /* elevation mask to hold ambiguity (deg) */
     double thresslip;   /* slip threshold of geometry-free phase (m) */
-    double varholdamb;  /* variance for fix-and-hold psuedo measurements (cycle^2) */
+    double thresdop;    /* slip threshold of doppler (m) */
+    double varholdamb;  /* variance for fix-and-hold pseudo measurements (cycle^2) */
     double gainholdamb; /* gain used for GLO and SBAS sats to adjust ambiguity */
     double maxtdiff;    /* max difference of time (sec) */
-    double maxinno;     /* reject threshold of innovation (m) */
-    double maxgdop;     /* reject threshold of gdop */
+    double maxinno[2];  /* reject threshold of innovation for phase and code (m) */
     double baseline[2]; /* baseline length constraint {const,sigma} (m) */
     double ru[3];       /* rover position for fixed mode {x,y,z} (ecef) (m) */
     double rb[3];       /* base position for relative mode {x,y,z} (ecef) (m) */
     char anttype[2][MAXANT]; /* antenna types {rover,base} */
     double antdel[2][3]; /* antenna delta {{rov_e,rov_n,rov_u},{ref_e,ref_n,ref_u}} */
     pcv_t pcvr[2];      /* receiver antenna parameters {rov,base} */
-    unsigned char exsats[MAXSAT]; /* excluded satellites (1:excluded,2:included) */
-    int  maxaveep;      /* max averaging epoches */
+    uint8_t exsats[MAXSAT]; /* excluded satellites (1:excluded,2:included) */
+    int  maxaveep;      /* max averaging epochs */
     int  initrst;       /* initialize by restart */
     int  outsingle;     /* output single by dgps/float/fix/ppp outage */
     char rnxopt[2][256]; /* rinex options {rover,base} */
     int  posopt[6];     /* positioning options */
     int  syncsol;       /* solution sync mode (0:off,1:on) */
-    double odisp[2][6*11]; /* ocean tide loading parameters {rov,base} */
-    exterr_t exterr;    /* extended receiver error model */
-    int freqopt;        /* disable L2-AR */
+    double odisp[2][2][11][3]; // Ocean tide loading parameters {rov,base}{amp,phase}
+    int  freqopt;       /* disable L2-AR */
     char pppopt[256];   /* ppp option */
 } prcopt_t;
 
@@ -1194,7 +1218,7 @@ typedef struct {        /* file options type */
     char dcb    [MAXSTRPATH]; /* dcb data file */
     char eop    [MAXSTRPATH]; /* eop data file */
     char blq    [MAXSTRPATH]; /* ocean tide loading blq file */
-    char tempdir[MAXSTRPATH]; /* ftp/http temporaly directory */
+    char tempdir[MAXSTRPATH]; /* ftp/http temporary directory */
     char geexe  [MAXSTRPATH]; /* google earth exec file */
     char solstat[MAXSTRPATH]; /* solution statistics file */
     char trace  [MAXSTRPATH]; /* debug trace file */
@@ -1205,11 +1229,14 @@ typedef struct {        /* RINEX options type */
     double tint;        /* time interval (s) */
     double ttol;        /* time tolerance (s) */
     double tunit;       /* time unit for multiple-session (s) */
-    double rnxver;      /* RINEX version */
-    int navsys;         /* navigation system */
+    int rnxver;         /* RINEX version (x100) */
+    int navsys;         /* navigation system, SYS_ mask */
     int obstype;        /* observation type */
     int freqtype;       /* frequency type */
-    char mask[7][64];   /* code mask {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
+    /* The mask allocates room for a nul terminator in the last element to
+     * support access as a string, but it is accessed randomly and must be full
+     * length. */
+    char mask[RNX_NUMSYS][MAXCODE+1]; /* code mask {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
     char staid [32];    /* station id for rinex file name */
     char prog  [32];    /* program */
     char runby [32];    /* run-by */
@@ -1221,44 +1248,48 @@ typedef struct {        /* RINEX options type */
     char ant [3][32];   /* antenna #/type */
     double apppos[3];   /* approx position x/y/z */
     double antdel[3];   /* antenna delta h/e/n */
+    double glo_cp_bias[4]; /* GLONASS code-phase biases (m) */
     char comment[MAXCOMMENT][64]; /* comments */
     char rcvopt[256];   /* receiver dependent options */
-    unsigned char exsats[MAXSAT]; /* excluded satellites */
-    int scanobs;        /* scan obs types */
+    uint8_t exsats[MAXSAT]; /* excluded satellites */
+    int glofcn[32];     /* glonass fcn+8 */
     int outiono;        /* output iono correction */
     int outtime;        /* output time system correction */
     int outleaps;       /* output leap seconds */
     int autopos;        /* auto approx position */
+    int phshift;        /* phase shift correction */
     int halfcyc;        /* half cycle correction */
+    int sortsats;       /* Sort by satellite index */
     int sep_nav;        /* separated nav files */
     gtime_t tstart;     /* first obs time */
     gtime_t tend;       /* last obs time */
     gtime_t trtcm;      /* approx log start time for rtcm */
-    char tobs[7][MAXOBSTYPE][4]; /* obs types {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
-    int nobs[7];        /* number of obs types {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
+    char tobs[RNX_NUMSYS][MAXOBSTYPE][4]; /* obs types {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
+    double shift[RNX_NUMSYS][MAXOBSTYPE]; /* phase shift (cyc) {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
+    int nobs[RNX_NUMSYS]; /* number of obs types {GPS,GLO,GAL,QZS,SBS,CMP,IRN} */
 } rnxopt_t;
 
 typedef struct {        /* satellite status type */
-    unsigned char sys;  /* navigation system */
-    unsigned char vs;   /* valid satellite flag single */
+    uint8_t sys;        /* navigation system */
+    uint8_t vs;         /* valid satellite flag single */
     double azel[2];     /* azimuth/elevation angles {az,el} (rad) */
     double resp[NFREQ]; /* residuals of pseudorange (m) */
     double resc[NFREQ]; /* residuals of carrier-phase (m) */
     double icbias[NFREQ];  /* glonass IC bias (cycles) */
-    unsigned char vsat[NFREQ]; /* valid satellite flag */
-    unsigned char snr_rover [NFREQ]; /* rover signal strength (0.25 dBHz) */
-    unsigned char snr_base  [NFREQ]; /* base signal strength (0.25 dBHz) */
-    unsigned char fix [NFREQ]; /* ambiguity fix flag (1:fix,2:float,3:hold) */
-    unsigned char slip[NFREQ]; /* cycle-slip flag */
-    unsigned char half[NFREQ]; /* half-cycle valid flag */
+    uint8_t vsat[NFREQ]; /* valid satellite flag */
+    float snr_rover [NFREQ]; /* rover signal strength (dBHz) */
+    float snr_base  [NFREQ]; /* base signal strength (dBHz) */
+    uint8_t fix [NFREQ]; /* ambiguity fix flag (1:float,2:fix,3:hold) */
+    int code[NFREQ][2];  // Current code per frequency index for the base and rover.
+    uint8_t slip[NFREQ]; /* cycle-slip flag */
+    uint8_t half[NFREQ]; /* half-cycle valid flag */
     int lock [NFREQ];   /* lock counter of phase */
-    unsigned int outc [NFREQ]; /* obs outage counter of phase */
-    unsigned int slipc[NFREQ]; /* cycle-slip counter */
-    unsigned int rejc [NFREQ]; /* reject counter */
-    double  gf;         /* geometry-free phase L1-L2 (m) */
-    double  gf2;        /* geometry-free phase L1-L5 (m) */
-    double  mw;         /* MW-LC (m) */
-    double  phw;        /* phase windup (cycle) */
+    uint32_t outc [NFREQ]; /* obs outage counter of phase */
+    uint32_t slipc[NFREQ]; /* cycle-slip counter */
+    uint32_t rejc [NFREQ]; /* reject counter */
+    double gf[NFREQ-1]; /* geometry-free phase (m) */
+    double mw[NFREQ-1]; /* MW-LC (m) */
+    double phw;         /* phase windup (cycle) */
     gtime_t pt[2][NFREQ]; /* previous carrier-phase time */
     double  ph[2][NFREQ]; /* previous carrier-phase observable (cycle) */
 } ssat_t;
@@ -1283,27 +1314,20 @@ typedef struct {        /* RTK control/result type */
     int nfix;           /* number of continuous fixes of ambiguity */
     int excsat;         /* index of next satellite to be excluded for partial ambiguity resolution */
     int nb_ar;          /* number of ambiguities used for AR last epoch */
-    double com_bias;    /* phase bias common between all sats (used to be distributed to all sats */
-    char holdamb;       /* set if fix-and-hold has occurred at least once */
     ambc_t ambc[MAXSAT]; /* ambiguity control */
-    ssat_t ssat[MAXSAT]; /* satellite status */
-    int neb;            /* bytes in error message buffer */
-    char errbuf[MAXERRMSG]; /* error message buffer */
-    prcopt_t opt;       /* processing options */
-    int initial_mode;   /* initial positioning mode */
-    double chrony_delta;/* Chrony Socket status */
     blbuf_t bl;		/* baseline stats */
+    char errbuf[MAXERRMSG]; /* error message buffer */
+    char holdamb;       /* set if fix-and-hold has occurred at least once */
+    double chrony_delta;/* Chrony Socket status */
+    double com_bias;    /* phase bias common between all sats (used to be distributed to all sats */
     elbuf_t el[91];	/* elevation stats */
-} rtk_t;
-
-typedef struct half_cyc_tag {  /* half-cycle correction list type */
-    unsigned char sat;  /* satellite number */
-    unsigned char freq; /* frequency number (0:L1,1:L2,2:L5) */
-    unsigned char valid; /* half-cycle valid flag */
-    char corr;          /* half-cycle corrected (x 0.5 cyc) */
-    gtime_t ts,te;      /* time start, time end */
-    struct half_cyc_tag *next; /* pointer to next correction */
-} half_cyc_t;
+    int epoch;          /* epoch number */
+    int initial_mode;   /* initial positioning mode */
+    int intpres_nb;     // Time interpolation of residuals, number of previous base observations.
+    int neb;            /* bytes in error message buffer */
+    obsd_t intpres_obsb[MAXOBS]; // Time interpolation of residuals, previous base observations.
+    prcopt_t opt;       /* processing options */
+    ssat_t ssat[MAXSAT]; /* satellite status */
 
 typedef struct {        /* receiver raw data control type */
     gtime_t time;       /* message time */
@@ -1313,29 +1337,28 @@ typedef struct {        /* receiver raw data control type */
     ring_buffer_t* cphase[MAXSAT][NFREQ+NEXOBS];	/* Carrier Phase Ring buffer */
     nav_t nav;          /* satellite ephemerides */
     sta_t sta;          /* station parameters */
-    int ephsat;         /* sat number of update ephemeris (0:no satellite) */
+    int ephsat;         /* update satellite of ephemeris (0:no satellite) */
+    int ephset;         /* update set of ephemeris (0-1) */
     sbsmsg_t sbsmsg;    /* SBAS message */
     char msgtype[256];  /* last message type */
-    unsigned char subfrm[MAXSAT][380];  /* subframe buffer */
-    lexmsg_t lexmsg;    /* LEX message */
+    uint8_t subfrm[MAXSAT][380]; /* subframe buffer */
     double lockt[MAXSAT][NFREQ+NEXOBS]; /* lock time (s) */
     unsigned char lockflag[MAXSAT][NFREQ+NEXOBS]; /* used for carrying forward cycle slip */
     double icpp[MAXSAT],off[MAXSAT],icpc; /* carrier params for ss2 */
-    double prCA[MAXSAT],dpCA[MAXSAT]; /* L1/CA pseudrange/doppler for javad */
-    unsigned char halfc[MAXSAT][NFREQ+NEXOBS]; /* half-cycle add flag */
+    double prCA[MAXSAT],dpCA[MAXSAT]; /* L1/CA pseudorange/doppler for javad */
+    uint8_t halfc[MAXSAT][NFREQ+NEXOBS]; /* half-cycle resolved */
     char freqn[MAXOBS]; /* frequency number for javad */
-    int nbyte;          /* number of bytes in message buffer */ 
+    int nbyte;          /* number of bytes in message buffer */
     int len;            /* message length (bytes) */
     int iod;            /* issue of data */
     int tod;            /* time of day (ms) */
     int tbase;          /* time base (0:gpst,1:utc(usno),2:glonass,3:utc(su) */
     int flag;           /* general purpose flag */
     int outtype;        /* output message type */
-    unsigned char buff[MAXRAWLEN]; /* message buffer */
+    uint8_t buff[MAXRAWLEN]; /* message buffer */
     char opt[256];      /* receiver dependent options */
-    half_cyc_t *half_cyc; /* half-cycle correction list */
-    
     int format;         /* receiver stream format */
+    int rcvtype;        /* receiver type within format */
     void *rcv_data;     /* receiver dependent data */
 } raw_t;
 
@@ -1343,13 +1366,13 @@ typedef struct {        /* stream type */
     int type;           /* type (STR_???) */
     int mode;           /* mode (STR_MODE_?) */
     int state;          /* state (-1:error,0:close,1:open) */
-    unsigned int inb,inr;   /* input bytes/rate */
-    unsigned int outb,outr; /* output bytes/rate */
-    unsigned int tick_i; /* input tick tick */
-    unsigned int tick_o; /* output tick */
-    unsigned int tact;  /* active tick */
-    unsigned int inbt,outbt; /* input/output bytes at tick */
-    lock_t lock;        /* lock flag */
+    uint32_t inb,inr;   /* input bytes/rate */
+    uint32_t outb,outr; /* output bytes/rate */
+    uint32_t tick_i;    /* input tick tick */
+    uint32_t tick_o;    /* output tick */
+    uint32_t tact;      /* active tick */
+    uint32_t inbt,outbt; /* input/output bytes at tick */
+    rtklib_lock_t lock; /* lock flag */
     void *port;         /* type dependent port control struct */
     char path[MAXSTRPATH]; /* stream path */
     char msg [MAXSTRMSG];  /* stream message */
@@ -1360,7 +1383,7 @@ typedef struct {        /* stream converter type */
     int nmsg;           /* number of output messages */
     int msgs[32];       /* output message types */
     double tint[32];    /* output message intervals (s) */
-    unsigned int tick[32]; /* cycle tick of output message */
+    uint32_t tick[32];  /* cycle tick of output message */
     int ephsat[32];     /* satellites of output ephemeris */
     int stasel;         /* station info selection (0:remote,1:local) */
     rtcm_t rtcm;        /* rtcm input data buffer */
@@ -1378,13 +1401,14 @@ typedef struct {        /* stream server type */
     int npb;            /* data length in peek buffer (bytes) */
     char cmds_periodic[16][MAXRCVCMD]; /* periodic commands */
     double nmeapos[3];  /* NMEA request position (ecef) (m) */
-    unsigned char *buff; /* input buffers */
-    unsigned char *pbuf; /* peek buffer */
-    unsigned int tick;  /* start tick */
+    uint8_t *buff;      /* input buffers */
+    uint8_t *pbuf;      /* peek buffer */
+    uint32_t tick;      /* start tick */
     stream_t stream[16]; /* input/output streams */
+    stream_t strlog[16]; /* return log streams */
     strconv_t *conv[16]; /* stream converter */
-    thread_t thread;    /* server thread */
-    lock_t lock;        /* lock flag */
+    rtklib_thread_t thread; /* server thread */
+    rtklib_lock_t lock; /* lock flag */
 } strsvr_t;
 
 typedef struct {        /* RTK server type */
@@ -1401,13 +1425,13 @@ typedef struct {        /* RTK server type */
     int nsol;           /* number of solution buffer */
     rtk_t rtk;          /* RTK control/result struct */
     int nb [3];         /* bytes in input buffers {rov,base} */
-    int nsb[2];         /* bytes in soulution buffers */
+    int nsb[2];         /* bytes in solution buffers */
     int npb[3];         /* bytes in input peek buffers */
-    unsigned char *buff[3]; /* input buffers {rov,base,corr} */
-    unsigned char *sbuf[2]; /* output buffers {sol1,sol2} */
-    unsigned char *pbuf[3]; /* peek buffers {rov,base,corr} */
-    sol_t solbuf[MAXSOLBUF]; /* solution buffer */
-    unsigned int nmsg[3][10]; /* input message counts */
+    uint8_t *buff[3];   /* input buffers {rov,base,corr} */
+    uint8_t *sbuf[2];   /* output buffers {sol1,sol2} */
+    uint8_t *pbuf[3];   /* peek buffers {rov,base,corr} */
+    sol_t solbuf[MAXSOLBUF]; /* solution line buffer */
+    uint32_t nmsg[3][10]; /* input message counts */
     raw_t  raw [3];     /* receiver raw control {rov,base,corr} */
     rtcm_t rtcm[3];     /* RTCM control {rov,base,corr} */
     gtime_t ftime[3];   /* download time {rov,base,corr} */
@@ -1417,8 +1441,8 @@ typedef struct {        /* RTK server type */
     sbsmsg_t sbsmsg[MAXSBSMSG]; /* SBAS message buffer */
     stream_t stream[8]; /* streams {rov,base,corr,sol1,sol2,logr,logb,logc} */
     stream_t *moni;     /* monitor stream */
-    unsigned int tick;  /* start tick */
-    thread_t thread;    /* server thread */
+    uint32_t tick;      /* start tick */
+    rtklib_thread_t thread; /* server thread */
     int cputime;        /* CPU time (ms) for a processing cycle */
     int prcout;         /* missing observation data count */
     int nave;           /* number of averaging base pos */
@@ -1426,93 +1450,86 @@ typedef struct {        /* RTK server type */
     char cmds_periodic[3][MAXRCVCMD]; /* periodic commands */
     char cmd_reset[MAXRCVCMD]; /* reset command */
     double bl_reset;    /* baseline length to reset (km) */
-    lock_t lock;        /* lock flag */
-    int hatchep;	/* number of epochs for hatch smoothing filter 0 to disable */
     char jsonpath[MAXSTRPATH]; /* postion json path */
-} rtksvr_t;
+    int hatchep;	/* number of epochs for hatch smoothing filter 0 to disable */
+    lock_t lock;        /* lock flag */
+    pcvs_t pcvsr;       // Receiver antenna parameters.
+    rtklib_lock_t lock; /* lock flag */} rtksvr_t;
 
-typedef struct {        /* gis data point type */
+typedef struct {        /* GIS data point type */
     double pos[3];      /* point data {lat,lon,height} (rad,m) */
 } gis_pnt_t;
 
-typedef struct {        /* gis data polyline type */
+typedef struct {        /* GIS data polyline type */
     int npnt;           /* number of points */
     double bound[4];    /* boundary {lat0,lat1,lon0,lon1} */
     double *pos;        /* position data (3 x npnt) */
 } gis_poly_t;
 
-typedef struct {        /* gis data polygon type */
+typedef struct {        /* GIS data polygon type */
     int npnt;           /* number of points */
     double bound[4];    /* boundary {lat0,lat1,lon0,lon1} */
     double *pos;        /* position data (3 x npnt) */
 } gis_polygon_t;
 
-typedef struct gisd_tag { /* gis data list type */
+typedef struct gisd_tag { /* GIS data list type */
     int type;           /* data type (1:point,2:polyline,3:polygon) */
     void *data;         /* data body */
     struct gisd_tag *next; /* pointer to next */
 } gisd_t;
 
-typedef struct {        /* gis type */
+typedef struct {        /* GIS type */
     char name[MAXGISLAYER][256]; /* name */
     int flag[MAXGISLAYER];     /* flag */
     gisd_t *data[MAXGISLAYER]; /* gis data list */
     double bound[4];    /* boundary {lat0,lat1,lon0,lon1} */
 } gis_t;
 
-typedef struct {        /* imu data type */
-    gtime_t time;       /* time */
-    int stat;           /* status */
-    int seqno;          /* sequence number */
-    float temp;         /* temperature (C) */
-    double rot[3];      /* rotation rate {x,y,z} (rad/s) */
-    double acc[3];      /* acceleration data {x,y,z} (m/s^2) */
-} imud_t;
-
-typedef struct {        /* imu type */
-    imud_t data;        /* imu data */
-    int nbyte;          /* bytes in imu data buffer */
-    unsigned char buff[256]; /* imu data buffer */
-} imu_t;
-
 typedef void fatalfunc_t(const char *); /* fatal callback function type */
 
 /* global variables ----------------------------------------------------------*/
-extern const double chisqr[];        /* chi-sqr(n) table (alpha=0.001) */
-extern const double lam_carr[];      /* carrier wave length (m) {L1,L2,...} */
-extern const double ura_value[];     /* user range accuracy translation table */
-extern const prcopt_t prcopt_default; /* default positioning options */
-extern const solopt_t solopt_default; /* default solution output options */
-extern const sbsigpband_t igpband1[9][8]; /* SBAS IGP band 0-8 */
-extern const sbsigpband_t igpband2[2][5]; /* SBAS IGP band 9-10 */
-extern const char *formatstrs[];     /* stream format strings */
-extern opt_t sysopts[];              /* system options table */
+EXPORT extern const double chisqr[];        /* chi-sqr(n) table (alpha=0.001) */
+EXPORT extern const prcopt_t prcopt_default; /* default positioning options */
+EXPORT extern const solopt_t solopt_default; /* default solution output options */
+EXPORT extern const sbsigpband_t igpband1[9][8]; /* SBAS IGP band 0-8 */
+EXPORT extern const sbsigpband_t igpband2[2][5]; /* SBAS IGP band 9-10 */
+EXPORT extern const char *formatstrs[];     /* stream format strings */
+EXPORT extern opt_t sysopts[];              /* system options table */
 
 /* satellites, systems, codes functions --------------------------------------*/
 EXPORT int  satno   (int sys, int prn);
 EXPORT int  satsys  (int sat, int *prn);
 EXPORT int  satid2no(const char *id);
-EXPORT void satno2id(int sat, char *id);
-EXPORT unsigned char obs2code(const char *obs, int *freq);
-EXPORT char *code2obs(unsigned char code, int *freq);
+EXPORT void satno2id(int sat, char id[8]);
+EXPORT uint8_t obs2code(const char *obs);
+EXPORT char *code2obs(uint8_t code);
+EXPORT double code2freq(int sys, uint8_t code, int fcn);
+EXPORT double sat2freq(int sat, uint8_t code, const nav_t *nav);
+EXPORT int  code2idx(int sys, uint8_t code);
 EXPORT int  satexclude(int sat, double var, int svh, const prcopt_t *opt);
 EXPORT int  testsnr(int base, int freq, double el, double snr,
                     const snrmask_t *mask);
-EXPORT void setcodepri(int sys, int freq, const char *pri);
-EXPORT int  getcodepri(int sys, unsigned char code, const char *opt);
+EXPORT void setcodepri(int sys, int idx, const char *pri);
+EXPORT int  getcodepri(int sys, uint8_t code, const char *opt);
 
 /* matrix and vector functions -----------------------------------------------*/
 EXPORT double *mat  (int n, int m);
 EXPORT int    *imat (int n, int m);
 EXPORT double *zeros(int n, int m);
 EXPORT double *eye  (int n);
+EXPORT double dot2(const double *a, const double *b);
+EXPORT double dot3(const double *a, const double *b);
 EXPORT double dot (const double *a, const double *b, int n);
 EXPORT double norm(const double *a, int n);
 EXPORT void cross3(const double *a, const double *b, double *c);
 EXPORT int  normv3(const double *a, double *b);
 EXPORT void matcpy(double *A, const double *B, int n, int m);
-EXPORT void matmul(const char *tr, int n, int k, int m, double alpha,
-                   const double *A, const double *B, double beta, double *C);
+EXPORT void matmul(const char *tr, int n, int k, int m,
+                   const double *A, const double *B, double *C);
+EXPORT void matmulp(const char *tr, int n, int k, int m,
+                    const double *A, const double *B, double *C);
+EXPORT void matmulm(const char *tr, int n, int k, int m,
+                    const double *A, const double *B, double *C);
 EXPORT int  matinv(double *A, int n);
 EXPORT int  solve (const char *tr, const double *A, const double *Y, int n,
                    int m, double *X);
@@ -1527,19 +1544,23 @@ EXPORT void matfprint(const double *A, int n, int m, int p, int q, FILE *fp);
 
 EXPORT void add_fatal(fatalfunc_t *func);
 
+/* math functions ------------------------------------------------------------*/
+EXPORT int compute_legendre_polynomial(const int n, const int m, const double u, double* p);
+
 /* time and string functions -------------------------------------------------*/
+EXPORT void    setstr(char *dst, const char *src, int n);
 EXPORT double  str2num(const char *s, int i, int n);
 EXPORT int     str2time(const char *s, int i, int n, gtime_t *t);
-EXPORT void    time2str(gtime_t t, char *str, int n);
+EXPORT char    *time2str(gtime_t t, char str[40], int n);
 EXPORT gtime_t epoch2time(const double *ep);
 EXPORT void    time2epoch(gtime_t t, double *ep);
+EXPORT void    time2epoch_n(gtime_t t, double *ep, int n);
 EXPORT gtime_t gpst2time(int week, double sec);
 EXPORT double  time2gpst(gtime_t t, int *week);
 EXPORT gtime_t gst2time(int week, double sec);
 EXPORT double  time2gst(gtime_t t, int *week);
 EXPORT gtime_t bdt2time(int week, double sec);
 EXPORT double  time2bdt(gtime_t t, int *week);
-EXPORT char    *time_str(gtime_t t, int n);
 
 EXPORT gtime_t timeadd  (gtime_t t, double sec);
 EXPORT double  timediff (gtime_t t1, gtime_t t2);
@@ -1549,12 +1570,13 @@ EXPORT gtime_t gpst2bdt (gtime_t t);
 EXPORT gtime_t bdt2gpst (gtime_t t);
 EXPORT gtime_t timeget  (void);
 EXPORT void    timeset  (gtime_t t);
+EXPORT void    timereset(void);
 EXPORT double  time2doy (gtime_t t);
 EXPORT double  utc2gmst (gtime_t t, double ut1_utc);
 EXPORT int read_leaps(const char *file);
 
 EXPORT int adjgpsweek(int week);
-EXPORT unsigned int tickget(void);
+EXPORT uint32_t tickget(void);
 EXPORT void sleepms(int ms);
 
 EXPORT int reppath(const char *path, char *rpath, gtime_t time, const char *rov,
@@ -1583,25 +1605,58 @@ EXPORT int  readnav(const char *file, nav_t *nav);
 EXPORT int  savenav(const char *file, const nav_t *nav);
 EXPORT void freeobs(obs_t *obs);
 EXPORT void freenav(nav_t *nav, int opt);
-EXPORT int  readblq(const char *file, const char *sta, double *odisp);
+EXPORT int  readblq(const char *file, const char *sta, double odisp[2][11][3]);
 EXPORT int  readerp(const char *file, erp_t *erp);
 EXPORT int  geterp (const erp_t *erp, gtime_t time, double *val);
 
 /* debug trace functions -----------------------------------------------------*/
+#ifdef TRACE
+#define trace(level, ...) do { if (level <= gettracelevel()) trace_impl(level, __VA_ARGS__); } while (0)
+#define tracet(level, ...) do { if (level <= gettracelevel()) tracet_impl(level, __VA_ARGS__); } while (0)
+#define tracemat(level, ...) do { if (level <= gettracelevel()) tracemat_impl(level, __VA_ARGS__); } while (0)
+#define traceobs(level, ...) do { if (level <= gettracelevel()) traceobs_impl(level, __VA_ARGS__); } while (0)
+#define tracenav(level, ...) do { if (level <= gettracelevel()) tracenav_impl(level, __VA_ARGS__); } while (0)
+#define tracegnav(level, ...) do { if (level <= gettracelevel()) tracegnav_impl(level, __VA_ARGS__); } while (0)
+#define tracehnav(level, ...) do { if (level <= gettracelevel()) tracehnav_impl(level, __VA_ARGS__); } while (0)
+#define tracepeph(level, ...) do { if (level <= gettracelevel()) tracepeph_impl(level, __VA_ARGS__); } while (0)
+#define tracepclk(level, ...) do { if (level <= gettracelevel()) tracepclk_impl(level, __VA_ARGS__); } while (0)
+#define traceb(level, ...) do { if (level <= gettracelevel()) traceb_impl(level, __VA_ARGS__); } while (0)
+
 EXPORT void traceopen(const char *file);
 EXPORT void traceclose(void);
 EXPORT void tracelevel(int level);
-EXPORT void trace    (int level, const char *format, ...);
-EXPORT void tracet   (int level, const char *format, ...);
-EXPORT void tracemat (int level, const double *A, int n, int m, int p, int q);
-EXPORT void traceobs (int level, const obsd_t *obs, int n);
-EXPORT void tracenav (int level, const nav_t *nav);
-EXPORT void tracegnav(int level, const nav_t *nav);
-EXPORT void tracehnav(int level, const nav_t *nav);
-EXPORT void tracepeph(int level, const nav_t *nav);
-EXPORT void tracepclk(int level, const nav_t *nav);
-EXPORT void traceb   (int level, const unsigned char *p, int n);
 EXPORT int gettracelevel(void);
+
+EXPORT void trace_impl    (int level, const char *format, ...);
+EXPORT void tracet_impl   (int level, const char *format, ...);
+EXPORT void tracemat_impl (int level, const double *A, int n, int m, int p, int q);
+EXPORT void traceobs_impl (int level, const obsd_t *obs, int n);
+EXPORT void tracenav_impl (int level, const nav_t *nav);
+EXPORT void tracegnav_impl(int level, const nav_t *nav);
+EXPORT void tracehnav_impl(int level, const nav_t *nav);
+EXPORT void tracepeph_impl(int level, const nav_t *nav);
+EXPORT void tracepclk_impl(int level, const nav_t *nav);
+EXPORT void traceb_impl   (int level, const uint8_t *p, int n);
+
+#else
+
+#define traceopen(file)       ((void)0)
+#define traceclose()          ((void)0)
+#define tracelevel(level)     ((void)0)
+#define gettracelevel() 0
+
+#define trace(level, ...)     ((void)0)
+#define tracet(level, ...)    ((void)0)
+#define tracemat(level, ...)  ((void)0)
+#define traceobs(level, ...)  ((void)0)
+#define tracenav(level, ...)  ((void)0)
+#define tracegnav(level, ...) ((void)0)
+#define tracehnav(level, ...) ((void)0)
+#define tracepeph(level, ...) ((void)0)
+#define tracepclk(level, ...) ((void)0)
+#define traceb(level, ...)    ((void)0)
+
+#endif /* TRACE */
 
 /* platform dependent functions ----------------------------------------------*/
 EXPORT int execcmd(const char *cmd);
@@ -1609,11 +1664,9 @@ EXPORT int expath (const char *path, char *paths[], int nmax);
 EXPORT void createdir(const char *path);
 
 /* positioning models --------------------------------------------------------*/
-EXPORT double satwavelen(int sat, int frq, const nav_t *nav);
 EXPORT double satazel(const double *pos, const double *e, double *azel);
 EXPORT double geodist(const double *rs, const double *rr, double *e);
 EXPORT void dops(int ns, const double *azel, double elmin, double *dop);
-EXPORT void csmooth(obs_t *obs, int ns);
 
 /* atmosphere models ---------------------------------------------------------*/
 EXPORT double ionmodel(gtime_t t, const double *ion, const double *pos,
@@ -1632,6 +1685,13 @@ EXPORT int ionocorr(gtime_t time, const nav_t *nav, int sat, const double *pos,
                     const double *azel, int ionoopt, double *ion, double *var);
 EXPORT int tropcorr(gtime_t time, const nav_t *nav, const double *pos,
                     const double *azel, int tropopt, double *trp, double *var);
+EXPORT int seliflc(int optnf, int sys);
+EXPORT int compute_stec_from_spherical_harmonics( const ssr_ion_t* ssr_ion, const int epoch_s,
+                    const double* pos, const double* azel, double re_km, double* stec);
+EXPORT int ionssr(gtime_t time, const nav_t *nav, const double *pos,
+                  const double *azel, double *delay, double *var);
+EXPORT int galioncorr(gtime_t time, const double iono_gal_coeffs[], const double *pos,
+                      const double *azel, double *delay_l1, double *var);
 
 /* antenna models ------------------------------------------------------------*/
 EXPORT int  readpcv(const char *file, pcvs_t *pcvs);
@@ -1640,14 +1700,15 @@ EXPORT pcv_t *searchpcv(int sat, const char *type, gtime_t time,
 EXPORT void antmodel(const pcv_t *pcv, const double *del, const double *azel,
                      int opt, double *dant);
 EXPORT void antmodel_s(const pcv_t *pcv, double nadir, double *dant);
+EXPORT void free_pcvs(pcvs_t *pcvs);
 
 /* earth tide models ---------------------------------------------------------*/
 EXPORT void sunmoonpos(gtime_t tutc, const double *erpv, double *rsun,
                        double *rmoon, double *gmst);
 EXPORT void tidedisp(gtime_t tutc, const double *rr, int opt, const erp_t *erp,
-                     const double *odisp, double *dr);
+                     const double odisp[2][11][3], double *dr);
 
-/* geiod models --------------------------------------------------------------*/
+/* geoid models --------------------------------------------------------------*/
 EXPORT int opengeoid(int model, const char *file);
 EXPORT void closegeoid(void);
 EXPORT double geoidh(const double *pos);
@@ -1665,7 +1726,8 @@ EXPORT int readrnxt(const char *file, int rcv, gtime_t ts, gtime_t te,
                     sta_t *sta);
 EXPORT int readrnxc(const char *file, nav_t *nav);
 EXPORT int outrnxobsh(FILE *fp, const rnxopt_t *opt, const nav_t *nav);
-EXPORT int outrnxobsb(FILE *fp, const rnxopt_t *opt, const obsd_t *obsd, int n, int flag);
+EXPORT int outrnxobsb(FILE *fp, const rnxopt_t *opt, const obsd_t *obs, int n,
+                      int epflag);
 EXPORT int outrnxnavh (FILE *fp, const rnxopt_t *opt, const nav_t *nav);
 EXPORT int outrnxgnavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav);
 EXPORT int outrnxhnavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav);
@@ -1676,6 +1738,7 @@ EXPORT int outrnxinavh(FILE *fp, const rnxopt_t *opt, const nav_t *nav);
 EXPORT int outrnxnavb (FILE *fp, const rnxopt_t *opt, const eph_t *eph);
 EXPORT int outrnxgnavb(FILE *fp, const rnxopt_t *opt, const geph_t *geph);
 EXPORT int outrnxhnavb(FILE *fp, const rnxopt_t *opt, const seph_t *seph);
+EXPORT int rnxcomment(rnxopt_t *opt, const char *format, ...);
 EXPORT int rtk_uncompress(const char *file, char *uncfile);
 EXPORT int convrnx(int format, rnxopt_t *opt, const char *file, char **ofile);
 EXPORT int  init_rnxctr (rnxctr_t *rnx);
@@ -1687,10 +1750,6 @@ EXPORT int  input_rnxctr(rnxctr_t *rnx, FILE *fp);
 EXPORT double eph2clk (gtime_t time, const eph_t  *eph);
 EXPORT double geph2clk(gtime_t time, const geph_t *geph);
 EXPORT double seph2clk(gtime_t time, const seph_t *seph);
-EXPORT double uravalue(int ura);
-EXPORT int uraindex(double value);
-EXPORT double sisa_value(int sisa);
-EXPORT int sisa_index(double value);
 EXPORT void eph2pos (gtime_t time, const eph_t  *eph,  double *rs, double *dts,
                      double *var);
 EXPORT void geph2pos(gtime_t time, const geph_t *geph, double *rs, double *dts,
@@ -1706,11 +1765,13 @@ EXPORT int  satpos(gtime_t time, gtime_t teph, int sat, int ephopt,
                    int *svh);
 EXPORT void satposs(gtime_t time, const obsd_t *obs, int n, const nav_t *nav,
                     int sateph, double *rs, double *dts, double *var, int *svh);
-EXPORT void satseleph(int sys, int sel);
+EXPORT void setseleph(int sys, int sel);
+EXPORT int  getseleph(int sys);
 EXPORT void readsp3(const char *file, nav_t *nav, int opt);
 EXPORT int  readsap(const char *file, gtime_t time, nav_t *nav);
 EXPORT int  readdcb(const char *file, nav_t *nav, const sta_t *sta);
-EXPORT int  readfcb(const char *file, nav_t *nav);
+EXPORT int code2bias_ix(const int sys,const int code);
+/*EXPORT int  readfcb(const char *file, nav_t *nav);*/
 EXPORT void alm2pos(gtime_t time, const alm_t *alm, double *rs, double *dts);
 
 EXPORT int tle_read(const char *file, tle_t *tle);
@@ -1720,80 +1781,94 @@ EXPORT int tle_pos(gtime_t time, const char *name, const char *satno,
                    double *rs);
 
 /* receiver raw data functions -----------------------------------------------*/
-EXPORT unsigned int getbitu(const unsigned char *buff, int pos, int len);
-EXPORT int          getbits(const unsigned char *buff, int pos, int len);
-EXPORT void setbitu(unsigned char *buff, int pos, int len, unsigned int data);
-EXPORT void setbits(unsigned char *buff, int pos, int len, int data);
-EXPORT unsigned int rtk_crc32  (const unsigned char *buff, int len);
-EXPORT unsigned int rtk_crc24q (const unsigned char *buff, int len);
-EXPORT unsigned short rtk_crc16(const unsigned char *buff, int len);
-EXPORT int decode_word (unsigned int word, unsigned char *data);
-EXPORT int decode_frame(const unsigned char *buff, eph_t *eph, alm_t *alm,
-                        double *ion, double *utc, int *leaps);
-EXPORT int test_glostr(const unsigned char *buff);
-EXPORT int decode_glostr(const unsigned char *buff, geph_t *geph);
-EXPORT int decode_bds_d1(const unsigned char *buff, eph_t *eph);
-EXPORT int decode_bds_d2(const unsigned char *buff, eph_t *eph);
-EXPORT int decode_gal_inav(const unsigned char *buff, eph_t *eph);
+EXPORT uint32_t getbitu(const uint8_t *buff, int pos, int len);
+EXPORT int32_t  getbits(const uint8_t *buff, int pos, int len);
+EXPORT void setbitu(uint8_t *buff, int pos, int len, uint32_t data);
+EXPORT void setbits(uint8_t *buff, int pos, int len, int32_t  data);
+EXPORT uint32_t rtk_crc32 (const uint8_t *buff, int len);
+EXPORT uint32_t rtk_crc24q(const uint8_t *buff, int len);
+EXPORT uint16_t rtk_crc16 (const uint8_t *buff, int len);
+EXPORT int decode_word (uint32_t word, uint8_t *data);
+EXPORT int decode_frame(const uint8_t *buff, int sys, eph_t *eph, alm_t *alm,
+                        double *ion, double *utc);
+EXPORT int test_glostr(const uint8_t *buff);
+EXPORT int decode_glostr(const uint8_t *buff, geph_t *geph, double *utc);
+EXPORT int decode_bds_d1(const uint8_t *buff, eph_t *eph, double *ion,
+                         double *utc);
+EXPORT int decode_bds_d2(const uint8_t *buff, eph_t *eph, double *utc);
+EXPORT int decode_gal_inav(const uint8_t *buff, eph_t *eph, double *ion,
+                           double *utc);
+EXPORT int decode_gal_fnav(const uint8_t *buff, eph_t *eph, double *ion,
+                           double *utc);
+EXPORT int decode_irn_nav(const uint8_t *buff, eph_t *eph, double *ion,
+                          double *utc);
 
 EXPORT int init_raw   (raw_t *raw, int format);
 EXPORT void free_raw  (raw_t *raw);
-EXPORT int input_raw  (raw_t *raw, int format, unsigned char data);
+EXPORT int input_raw  (raw_t *raw, int format, uint8_t data);
 EXPORT int input_rawf (raw_t *raw, int format, FILE *fp);
 
 EXPORT int init_rt17  (raw_t *raw);
-EXPORT int init_cmr   (raw_t *raw);
+EXPORT int init_sbf   (raw_t *raw);
 EXPORT void free_rt17 (raw_t *raw);
-EXPORT void free_cmr  (raw_t *raw);
-EXPORT int update_cmr (raw_t *raw, rtksvr_t *svr, obs_t *obs);
+EXPORT void free_sbf  (raw_t *raw);
 
-EXPORT int input_oem4  (raw_t *raw, unsigned char data);
-EXPORT int input_cnav  (raw_t *raw, unsigned char data);
-EXPORT int input_ubx   (raw_t *raw, unsigned char data);
-EXPORT int input_sbp   (raw_t *raw, unsigned char data);
-EXPORT int input_cres  (raw_t *raw, unsigned char data);
-EXPORT int input_stq   (raw_t *raw, unsigned char data);
-EXPORT int input_gw10  (raw_t *raw, unsigned char data);
-EXPORT int input_javad (raw_t *raw, unsigned char data);
-EXPORT int input_nvs   (raw_t *raw, unsigned char data);
+EXPORT int input_bnx   (raw_t *raw, uint8_t data);
 EXPORT int input_bnx   (raw_t *raw, unsigned char data);
-EXPORT int input_rt17  (raw_t *raw, unsigned char data);
-EXPORT int input_sbf   (raw_t *raw, unsigned char data);
 EXPORT int input_cmr   (raw_t *raw, unsigned char data);
-EXPORT int input_tersus(raw_t *raw, unsigned char data);
+EXPORT int input_cnav  (raw_t *raw, uint8_t data);
+EXPORT int input_cnav  (raw_t *raw, unsigned char data);
+EXPORT int input_cres  (raw_t *raw, uint8_t data);
+EXPORT int input_cres  (raw_t *raw, unsigned char data);
+EXPORT int input_gw10  (raw_t *raw, unsigned char data);
+EXPORT int input_javad (raw_t *raw, uint8_t data);
+EXPORT int input_javad (raw_t *raw, unsigned char data);
 EXPORT int input_lexr  (raw_t *raw, unsigned char data);
+EXPORT int input_nvs   (raw_t *raw, uint8_t data);
+EXPORT int input_nvs   (raw_t *raw, unsigned char data);
+EXPORT int input_oem4  (raw_t *raw, uint8_t data);
+EXPORT int input_oem4  (raw_t *raw, unsigned char data);
+EXPORT int input_rt17  (raw_t *raw, uint8_t data);
+EXPORT int input_rt17  (raw_t *raw, unsigned char data);
+EXPORT int input_sbf   (raw_t *raw, uint8_t data);
+EXPORT int input_sbf   (raw_t *raw, unsigned char data);
+EXPORT int input_sbp   (raw_t *raw, uint8_t data);
+EXPORT int input_sbp   (raw_t *raw, unsigned char data);
 EXPORT int input_sirf  (raw_t *raw, unsigned char data);
-EXPORT int input_oem4f (raw_t *raw, FILE *fp);
+EXPORT int input_stq   (raw_t *raw, uint8_t data);
+EXPORT int input_stq   (raw_t *raw, unsigned char data);
+EXPORT int input_tersus(raw_t *raw, uint8_t data);
+EXPORT int input_tersus(raw_t *raw, unsigned char data);
+EXPORT int input_ubx   (raw_t *raw, uint8_t data);
+EXPORT int input_ubx   (raw_t *raw, unsigned char data);
+EXPORT int input_unicore(raw_t *raw, uint8_t data);EXPORT int input_oem4f (raw_t *raw, FILE *fp);
 EXPORT int input_cnavf (raw_t *raw, FILE *fp);
 EXPORT int input_ubxf  (raw_t *raw, FILE *fp);
 EXPORT int input_sbpf  (raw_t *raw, FILE *fp);
 EXPORT int input_cresf (raw_t *raw, FILE *fp);
 EXPORT int input_stqf  (raw_t *raw, FILE *fp);
-EXPORT int input_gw10f (raw_t *raw, FILE *fp);
 EXPORT int input_javadf(raw_t *raw, FILE *fp);
 EXPORT int input_nvsf  (raw_t *raw, FILE *fp);
 EXPORT int input_bnxf  (raw_t *raw, FILE *fp);
 EXPORT int input_rt17f (raw_t *raw, FILE *fp);
 EXPORT int input_sbff  (raw_t *raw, FILE *fp);
-EXPORT int input_cmrf  (raw_t *raw, FILE *fp);
 EXPORT int input_tersusf(raw_t *raw, FILE *fp);
 EXPORT int input_lexrf (raw_t *raw, FILE *fp);
+EXPORT int input_unicoref(raw_t *raw, FILE *fp);
 extern int input_sirff (raw_t *raw, FILE *fp);
-
-EXPORT int gen_ubx (const char *msg, unsigned char *buff);
-EXPORT int gen_stq (const char *msg, unsigned char *buff);
-EXPORT int gen_nvs (const char *msg, unsigned char *buff);
-EXPORT int gen_lexr(const char *msg, unsigned char *buff);
+EXPORT int gen_ubx (const char *msg, uint8_t *buff);
+EXPORT int gen_stq (const char *msg, uint8_t *buff);
+EXPORT int gen_nvs (const char *msg, uint8_t *buff);
 
 /* rtcm functions ------------------------------------------------------------*/
 EXPORT int init_rtcm   (rtcm_t *rtcm);
 EXPORT void free_rtcm  (rtcm_t *rtcm);
-EXPORT int input_rtcm2 (rtcm_t *rtcm, unsigned char data);
-EXPORT int input_rtcm3 (rtcm_t *rtcm, unsigned char data);
+EXPORT int input_rtcm2 (rtcm_t *rtcm, uint8_t data);
+EXPORT int input_rtcm3 (rtcm_t *rtcm, uint8_t data);
 EXPORT int input_rtcm2f(rtcm_t *rtcm, FILE *fp);
 EXPORT int input_rtcm3f(rtcm_t *rtcm, FILE *fp);
 EXPORT int gen_rtcm2   (rtcm_t *rtcm, int type, int sync);
-EXPORT int gen_rtcm3   (rtcm_t *rtcm, int type, int sync);
+EXPORT int gen_rtcm3   (rtcm_t *rtcm, int type, int subtype, int sync);
 
 /* solution functions --------------------------------------------------------*/
 EXPORT void initsolbuf(solbuf_t *solbuf, int cyclic, int nmax);
@@ -1801,20 +1876,20 @@ EXPORT void freesolbuf(solbuf_t *solbuf);
 EXPORT void freesolstatbuf(solstatbuf_t *solstatbuf);
 EXPORT sol_t *getsol(solbuf_t *solbuf, int index);
 EXPORT int addsol(solbuf_t *solbuf, const sol_t *sol);
-EXPORT int readsol (char *files[], int nfile, solbuf_t *sol);
-EXPORT int readsolt(char *files[], int nfile, gtime_t ts, gtime_t te,
-                    double tint, int qflag, solbuf_t *sol);
-EXPORT int readsolstat(char *files[], int nfile, solstatbuf_t *statbuf);
-EXPORT int readsolstatt(char *files[], int nfile, gtime_t ts, gtime_t te,
+EXPORT int readsol (const char *files[], int nfile, solbuf_t *sol);
+EXPORT int readsolt(const char *files[], int nfile, gtime_t ts, gtime_t te,
+                    double tint, int qflag, int mean, solbuf_t *sol);
+EXPORT int readsolstat(const char *files[], int nfile, solstatbuf_t *statbuf);
+EXPORT int readsolstatt(const char *files[], int nfile, gtime_t ts, gtime_t te,
                         double tint, solstatbuf_t *statbuf);
-EXPORT int inputsol(unsigned char data, gtime_t ts, gtime_t te, double tint,
+EXPORT int inputsol(uint8_t data, gtime_t ts, gtime_t te, double tint,
                     int qflag, const solopt_t *opt, solbuf_t *solbuf);
 
-EXPORT int outprcopts(unsigned char *buff, const prcopt_t *opt);
-EXPORT int outsolheads(unsigned char *buff, const solopt_t *opt);
-EXPORT int outsols  (unsigned char *buff, const sol_t *sol, const double *rb,
+EXPORT int outprcopts(uint8_t *buff, const prcopt_t *opt);
+EXPORT int outsolheads(uint8_t *buff, const solopt_t *opt);
+EXPORT int outsols  (uint8_t *buff, const sol_t *sol, const double *rb,
                      const solopt_t *opt);
-EXPORT int outsolexs(unsigned char *buff, const sol_t *sol, const ssat_t *ssat,
+EXPORT int outsolexs(uint8_t *buff, const sol_t *sol, const ssat_t *ssat,
                      const solopt_t *opt);
 EXPORT void outprcopt(FILE *fp, const prcopt_t *opt);
 EXPORT void outsolhead(FILE *fp, const solopt_t *opt);
@@ -1822,29 +1897,34 @@ EXPORT void outsol  (FILE *fp, const sol_t *sol, const double *rb,
                      const solopt_t *opt);
 EXPORT void outsolex(FILE *fp, const sol_t *sol, const ssat_t *ssat,
                      const solopt_t *opt);
-EXPORT int outnmea_rmc(unsigned char *buff, const sol_t *sol);
-EXPORT int outnmea_gga(unsigned char *buff, const sol_t *sol);
-EXPORT int outnmea_gsa(unsigned char *buff, const sol_t *sol,
+EXPORT int outnmea_rmc(uint8_t *buff, const sol_t *sol);
+EXPORT int outnmea_gga(uint8_t *buff, const sol_t *sol);
+EXPORT int outnmea_gsa(uint8_t *buff, const sol_t *sol,
                        const ssat_t *ssat);
-EXPORT int outnmea_gsv(unsigned char *buff, const sol_t *sol,
+EXPORT int outnmea_gsv(uint8_t *buff, const sol_t *sol,
                        const ssat_t *ssat);
 
 /* google earth kml converter ------------------------------------------------*/
 EXPORT int convkml(const char *infile, const char *outfile, gtime_t ts,
-                   gtime_t te, double tint, int qflg, double *offset,
-                   int tcolor, int pcolor, int outalt, int outtime);
+                   gtime_t te, double tint, int qflg, int mean, const char *name,
+                   double *offset, int tcolor, int pcolor, int outalt, int outtime);
 
 /* gpx converter -------------------------------------------------------------*/
 EXPORT int convgpx(const char *infile, const char *outfile, gtime_t ts,
-                   gtime_t te, double tint, int qflg, double *offset,
-                   int outtrk, int outpnt, int outalt, int outtime);
+                   gtime_t te, double tint, int qflg, int mean, const char *name,
+                   double *offset, int outtrk, int outpnt, int outalt, int outtime);
+
+// CSV converter -------------------------------------------------------------
+EXPORT int convcsv(const char *infile, const char *outfile, gtime_t ts,
+                   gtime_t te, double tint, int qflg, int mean, const char *name,
+                   double *offset, int outalt, int outtime, int outorder);
 
 /* sbas functions ------------------------------------------------------------*/
 EXPORT int  sbsreadmsg (const char *file, int sel, sbs_t *sbs);
 EXPORT int  sbsreadmsgt(const char *file, int sel, gtime_t ts, gtime_t te,
                         sbs_t *sbs);
 EXPORT void sbsoutmsg(FILE *fp, sbsmsg_t *sbsmsg);
-EXPORT int  sbsdecodemsg(gtime_t time, int prn, const unsigned int *words,
+EXPORT int  sbsdecodemsg(gtime_t time, int prn, const uint32_t *words,
                          sbsmsg_t *sbsmsg);
 EXPORT int sbsupdatecorr(const sbsmsg_t *msg, nav_t *nav);
 EXPORT int sbssatcorr(gtime_t time, int sat, const nav_t *nav, double *rs,
@@ -1874,15 +1954,12 @@ EXPORT void strlock  (stream_t *stream);
 EXPORT void strunlock(stream_t *stream);
 EXPORT int  stropen  (stream_t *stream, int type, int mode, const char *path);
 EXPORT void strclose (stream_t *stream);
-EXPORT int  strread  (stream_t *stream, unsigned char *buff, int n);
-EXPORT int  strwrite (stream_t *stream, unsigned char *buff, int n);
+EXPORT int  strread  (stream_t *stream, uint8_t *buff, int n);
+EXPORT int  strwrite (stream_t *stream, uint8_t *buff, int n);
 EXPORT void strsync  (stream_t *stream1, stream_t *stream2);
 EXPORT int  strstat  (stream_t *stream, char *msg);
 EXPORT int  strstatx (stream_t *stream, char *msg);
 EXPORT void strsum   (stream_t *stream, int *inb, int *inr, int *outb, int *outr);
-EXPORT int  strgetsel(stream_t *stream, char *sel);
-EXPORT int  strsetsel(stream_t *stream, const char *sel);
-EXPORT int  strsetsrctbl(stream_t *stream, const char *file);
 EXPORT void strsetopt(const int *opt);
 EXPORT gtime_t strgettime(stream_t *stream);
 EXPORT void strsendnmea(stream_t *stream, const sol_t *sol);
@@ -1909,7 +1986,7 @@ EXPORT void rtkfree(rtk_t *rtk);
 EXPORT int  rtkpos (rtk_t *rtk, const obsd_t *obs, int nobs, const nav_t *nav);
 EXPORT int  rtkopenstat(const char *file, int level);
 EXPORT void rtkclosestat(void);
-EXPORT int  rtkoutstat(rtk_t *rtk, char *buff);
+EXPORT int  rtkoutstat(rtk_t *rtk, int level, char *buff);
 
 /* precise point positioning -------------------------------------------------*/
 EXPORT void pppos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav);
@@ -1919,43 +1996,36 @@ EXPORT int pppoutstat(rtk_t *rtk, char *buff);
 EXPORT int ppp_ar(rtk_t *rtk, const obsd_t *obs, int n, int *exc,
                   const nav_t *nav, const double *azel, double *x, double *P);
 
-EXPORT int pppcorr_read(pppcorr_t *corr, const char *file);
-EXPORT void pppcorr_free(pppcorr_t *corr);
-EXPORT int pppcorr_trop(const pppcorr_t *corr, gtime_t time, const double *pos,
-                        double *ztd, double *std);
-EXPORT int pppcorr_stec(const pppcorr_t *corr, gtime_t time, const double *pos,
-                        double *ion, double *std);
-
 /* post-processing positioning -----------------------------------------------*/
 EXPORT int postpos(gtime_t ts, gtime_t te, double ti, double tu,
                    const prcopt_t *popt, const solopt_t *sopt,
-                   const filopt_t *fopt, char **infile, int n, char *outfile,
+                   const filopt_t *fopt, const char **infile, int n, const char *outfile,
                    const char *rov, const char *base);
+EXPORT int getstapos(const char *file, const char *name, double *r);
 
 /* stream server functions ---------------------------------------------------*/
 EXPORT void strsvrinit (strsvr_t *svr, int nout);
-EXPORT int  strsvrstart(strsvr_t *svr, int *opts, int *strs, char **paths,
-                        strconv_t **conv, char **cmds, char **cmds_priodic,
-                        const double *nmeapos);
-EXPORT void strsvrstop (strsvr_t *svr, char **cmds);
-EXPORT void strsvrstopold (strsvr_t *svr, char *cmds);
-EXPORT void strsvrstat (strsvr_t *svr, int *stat, int *byte, int *bps, char *msg);
+EXPORT int  strsvrstart(strsvr_t *svr, int *opts, int *strs, const char **paths,
+                        const char **logs, strconv_t **conv, const char **cmds,
+                        const char **cmds_periodic, const double *nmeapos);
+EXPORT void strsvrstop (strsvr_t *svr, const char **cmds);
+EXPORT void strsvrstat (strsvr_t *svr, int *stat, int *log_stat, int *byte,
+                        int *bps, char *msg);
 EXPORT strconv_t *strconvnew(int itype, int otype, const char *msgs, int staid,
                              int stasel, const char *opt);
 EXPORT void strconvfree(strconv_t *conv);
-EXPORT void strsvrsetsrctbl(strsvr_t *svr, const char *file);
 
 /* rtk server functions ------------------------------------------------------*/
 EXPORT int  rtksvrinit  (rtksvr_t *svr);
 EXPORT void rtksvrfree  (rtksvr_t *svr);
 EXPORT int  rtksvrstart (rtksvr_t *svr, int cycle, int buffsize, int *strs,
-                         char **paths, int *formats, int navsel, char **cmds,
-                         char **cmds_periodic, char **rcvopts, int nmeacycle,
+                         const char **paths, int *formats, int navsel, const char **cmds,
+                         const char **cmds_periodic, const char **rcvopts, int nmeacycle,
                          int nmeareq, const double *nmeapos, prcopt_t *prcopt,
                          solopt_t *solopt, stream_t *moni, char *errmsg);
-EXPORT void rtksvrstop  (rtksvr_t *svr, char **cmds);
+EXPORT void rtksvrstop  (rtksvr_t *svr, const char **cmds);
 EXPORT int  rtksvropenstr(rtksvr_t *svr, int index, int str, const char *path,
-                          const solopt_t *solopt);
+                          const solopt_t *solopt, const prcopt_t *prcopt);
 EXPORT void rtksvrclosestr(rtksvr_t *svr, int index);
 EXPORT void rtksvrlock  (rtksvr_t *svr);
 EXPORT void rtksvrunlock(rtksvr_t *svr);
@@ -1965,38 +2035,23 @@ EXPORT void rtksvrsstat (rtksvr_t *svr, int *sstat, char *msg);
 EXPORT int  rtksvrmark(rtksvr_t *svr, const char *name, const char *comment);
 
 /* downloader functions ------------------------------------------------------*/
-EXPORT int dl_readurls(const char *file, char **types, int ntype, url_t *urls,
+EXPORT int dl_readurls(const char *file, const char **types, int ntype, url_t *urls,
                        int nmax);
 EXPORT int dl_readstas(const char *file, char **stas, int nmax);
 EXPORT int dl_exec(gtime_t ts, gtime_t te, double ti, int seqnos, int seqnoe,
-                   const url_t *urls, int nurl, char **stas, int nsta,
+                   const url_t *urls, int nurl, const char **stas, int nsta,
                    const char *dir, const char *usr, const char *pwd,
                    const char *proxy, int opts, char *msg, FILE *fp);
 EXPORT void dl_test(gtime_t ts, gtime_t te, double ti, const url_t *urls,
-                    int nurl, char **stas, int nsta, const char *dir,
+                    int nurl, const char **stas, int nsta, const char *dir,
                     int ncol, int datefmt, FILE *fp);
 
-/* gis data functions --------------------------------------------------------*/
+/* GIS data functions --------------------------------------------------------*/
 EXPORT int gis_read(const char *file, gis_t *gis, int layer);
 EXPORT void gis_free(gis_t *gis);
 
-/* imu functions -------------------------------------------------------------*/
-EXPORT int init_imu(imu_t *imu);
-EXPORT int input_imu(imu_t *imu, int format, unsigned char byte);
-
-/* qzss lex functions --------------------------------------------------------*/
-EXPORT int lexupdatecorr(const lexmsg_t *msg, nav_t *nav, gtime_t *tof);
-EXPORT int lexreadmsg(const char *file, int sel, lex_t *lex);
-EXPORT void lexoutmsg(FILE *fp, const lexmsg_t *msg);
-EXPORT int lexconvbin(int type, int format, const char *infile,
-                      const char *outfile);
-EXPORT int lexeph2pos(gtime_t time, int sat, const nav_t *nav, double *rs,
-                      double *dts, double *var);
-EXPORT int lexioncorr(gtime_t time, const nav_t *nav, const double *pos,
-                      const double *azel, double *delay, double *var);
-
 /* application defined functions ---------------------------------------------*/
-extern int showmsg(char *format,...);
+extern int showmsg(const char *format,...);
 extern void settspan(gtime_t ts, gtime_t te);
 extern void settime(gtime_t time);
 

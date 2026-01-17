@@ -1,7 +1,7 @@
 /*------------------------------------------------------------------------------
 * ublox.c : ublox receiver dependent functions
 *
-*          Copyright (C) 2007-2018 by T.TAKASU, All rights reserved.
+*          Copyright (C) 2007-2020 by T.TAKASU, All rights reserved.
 *          Copyright (C) 2014 by T.SUZUKI, All rights reserved.
 *
 * reference :
@@ -13,8 +13,8 @@
 *         Protocol Specification V15.00-17.00, Nov 3, 2014
 *     [4] ublox-AG, UBX-13003221-R09, u-blox 8 /u-blox M8 Receiver Description
 *         including Protocol Specification V15.00-18.00, January, 2016
-*     [5] ublox-AG, UBX-18010854-R04, u-blox ZED-F9P Interface Description,
-*         September, 2018
+*     [5] ublox-AG, UBX-18010854-R08, u-blox ZED-F9P Interface Description,
+*         May, 2020
 *
 * version : $Revision: 1.2 $ $Date: 2008/07/14 00:05:05 $
 * history : 2007/10/08 1.0  new
@@ -65,7 +65,18 @@
 *           2019/05/10 1.27 disable half-cyc-subtract flag on LLI for RXM-RAWX
 *                           save galileo E5b data to obs index 2
 *                           handle C17 as no-GEO (MEO/IGSO)
+*           2020/11/30 1.28 update reference [5]
+*                           support UBX-CFG-VALDEL,VALGET,VALSET
+*                           support hex field format for ubx binary message
+*                           add quality test for receiver time in decode_trkd5()
+*                           add half cycle shift correction for BDS GEO
+*                           delete receiver option -GALFNAV
+*                           use API code2idx() and code2freq()
+*                           support QZSS L1S (CODE_L1Z)
+*                           CODE_L1I -> CODE_L2I for BDS B1I (RINEX 3.04)
+*                           use integer types in stdint.h
 *-----------------------------------------------------------------------------*/
+#define _POSIX_C_SOURCE 199506
 #include "rtklib.h"
 
 #define UBXSYNC1    0xB5        /* ubx message sync code 1 */
@@ -100,37 +111,37 @@ typedef enum { false, true } bool;
 
 #define P2_10       0.0009765625 /* 2^-10 */
 
-#define MAX_CPSTD_VALID 5       /* max std-dev for valid carrier-phase  */
-#define CPSTD_SLIP 15           /* std-dev threshold for slip */
+/* max std-dev for valid carrier-phases */
+#define MAX_CPSTD_VALID_GEN8 5       /* optimal value for Gen8 modules  */
+#define MAX_CPSTD_VALID_GEN9 14      /* optimal value for Gen9 modules  */
+#define CPSTD_SLIP 15                /* std-dev threshold for slip */
 
 #define ROUND(x)    (int)floor((x)+0.5)
 
 /* get fields (little-endian) ------------------------------------------------*/
-#define U1(p) (*((unsigned char *)(p)))
-#define I1(p) (*((signed char *)(p)))
-static unsigned short U2(unsigned char *p) {unsigned short u; memcpy(&u,p,2); return u;}
-static unsigned long  U4(unsigned char *p) {unsigned long  u; memcpy(&u,p,4); return u;}
-static int            I4(unsigned char *p) {signed long    u; memcpy(&u,p,4); return u;}
-static float          R4(unsigned char *p) {float          r; memcpy(&r,p,4); return r;}
-static double         R8(unsigned char *p) {double         r; memcpy(&r,p,8); return r;}
-
-static double         I8(unsigned char *p) {return I4(p+4)*4294967296.0+U4(p);}
+#define U1(p) (*((uint8_t *)(p)))
+#define I1(p) (*((int8_t  *)(p)))
+static uint16_t U2(uint8_t *p) {uint16_t u; memcpy(&u,p,2); return u;}
+static uint32_t U4(uint8_t *p) {uint32_t u; memcpy(&u,p,4); return u;}
+static int32_t  I4(uint8_t *p) {int32_t  u; memcpy(&u,p,4); return u;}
+static float    R4(uint8_t *p) {float    r; memcpy(&r,p,4); return r;}
+static double   R8(uint8_t *p) {double   r; memcpy(&r,p,8); return r;}
+static double   I8(uint8_t *p) {return I4(p+4)*4294967296.0+U4(p);}
 
 /* set fields (little-endian) ------------------------------------------------*/
-static void setU1(unsigned char *p, unsigned char  u) {*p=u;}
-static void setU2(unsigned char *p, unsigned short u) {memcpy(p,&u,2);}
-static void setU4(unsigned char *p, unsigned long  u) {memcpy(p,&u,4);}
-/* static void setU8(unsigned char *p, unsigned long long  u) {memcpy(p,&u,8);} */
-static void setI1(unsigned char *p, signed char    i) {*p=(unsigned char)i;}
-static void setI2(unsigned char *p, signed short   i) {memcpy(p,&i,2);}
-static void setI4(unsigned char *p, signed long    i) {memcpy(p,&i,4);}
-static void setR4(unsigned char *p, float          r) {memcpy(p,&r,4);}
-static void setR8(unsigned char *p, double         r) {memcpy(p,&r,8);}
+static void setU1(uint8_t *p, uint8_t  u) {*p=u;}
+static void setU2(uint8_t *p, uint16_t u) {memcpy(p,&u,2);}
+static void setU4(uint8_t *p, uint32_t u) {memcpy(p,&u,4);}
+static void setI1(uint8_t *p, int8_t   i) {*p=(uint8_t)i;}
+static void setI2(uint8_t *p, int16_t  i) {memcpy(p,&i,2);}
+static void setI4(uint8_t *p, int32_t  i) {memcpy(p,&i,4);}
+static void setR4(uint8_t *p, float    r) {memcpy(p,&r,4);}
+static void setR8(uint8_t *p, double   r) {memcpy(p,&r,8);}
 
 /* checksum ------------------------------------------------------------------*/
-static int checksum(unsigned char *buff, int len)
+static int checksum(uint8_t *buff, int len)
 {
-    unsigned char cka=0,ckb=0;
+    uint8_t cka=0,ckb=0;
     int i;
     
     for (i=2;i<len-2;i++) {
@@ -138,9 +149,9 @@ static int checksum(unsigned char *buff, int len)
     }
     return cka==buff[len-2]&&ckb==buff[len-1];
 }
-static void setcs(unsigned char *buff, int len)
+static void setcs(uint8_t *buff, int len)
 {
-    unsigned char cka=0,ckb=0;
+    uint8_t cka=0,ckb=0;
     int i;
     
     for (i=2;i<len-2;i++) {
@@ -149,7 +160,7 @@ static void setcs(unsigned char *buff, int len)
     buff[len-2]=cka;
     buff[len-1]=ckb;
 }
-/* ubx gnssid to system (ref [2] 25) -----------------------------------------*/
+/* UBX GNSSId to system (ref [2] 25) -----------------------------------------*/
 static int ubx_sys(int gnssid)
 {
     switch (gnssid) {
@@ -159,104 +170,141 @@ static int ubx_sys(int gnssid)
         case 3: return SYS_CMP;
         case 5: return SYS_QZS;
         case 6: return SYS_GLO;
+        case 7: return SYS_IRN;
     }
     return 0;
 }
-/* ubx sigid to signal ([5] Appendix B) --------------------------------------*/
+/* UBX SigId to signal (ref [5] 1.5.4) ---------------------------------------*/
 static int ubx_sig(int sys, int sigid)
 {
     if (sys == SYS_GPS) {
         if (sigid == 0) return CODE_L1C; /* L1C/A */
-        if (sigid == 3) return CODE_L2X; /* L2C(L) */
-        if (sigid == 4) return CODE_L2X; /* L2C(M) */
+        if (sigid==3) return CODE_L2L; /* L2CL */
+        if (sigid==4) return CODE_L2S; /* L2CM */
+        if (sigid==6) return CODE_L5I; /* L5I */
+        if (sigid==7) return CODE_L5Q; /* L5Q */
     }
     else if (sys == SYS_GLO) {
         if (sigid == 0) return CODE_L1C; /* G1C/A (GLO L1 OF) */
         if (sigid == 2) return CODE_L2C; /* G2C/A (GLO L2 OF) */
     }
     else if (sys == SYS_GAL) {
-        if (sigid == 0) return CODE_L1X; /* E1C */
-        if (sigid == 1) return CODE_L1X; /* E1B */
-        if (sigid == 5) return CODE_L7X; /* E5bI */
-        if (sigid == 6) return CODE_L7X; /* E5bQ */
+        if (sigid==0) return CODE_L1C; /* E1C */
+        if (sigid==1) return CODE_L1B; /* E1B */
+        if (sigid==3) return CODE_L5I; /* E5aI */
+        if (sigid==4) return CODE_L5Q; /* E5aQ */
+        if (sigid==5) return CODE_L7I; /* E5bI */
+        if (sigid==6) return CODE_L7Q; /* E5bQ */
+        if (sigid==8) return CODE_L6B; /* E6B */
+        if (sigid==9) return CODE_L6C; /* E6C */
+        if (sigid==10) return CODE_L6A; /* E6A */
     }
     else if (sys == SYS_QZS) {
-        if (sigid == 0) return CODE_L1C; /* L1C/A */
-        if (sigid == 4) return CODE_L2X; /* L2CM */
-        if (sigid == 5) return CODE_L2X; /* L2CL (not specified in [5]) */
+        if (sigid==0) return CODE_L1C; /* L1C/A */
+        if (sigid==1) return CODE_L1Z; /* L1S */
+        if (sigid==4) return CODE_L2S; /* L2CM */
+        if (sigid==5) return CODE_L2L; /* L2CL */
+        if (sigid==8) return CODE_L5I; /* L5I */
+        if (sigid==9) return CODE_L5Q; /* L5Q */
     }
     else if (sys == SYS_CMP) {
-        if (sigid == 0) return CODE_L2I; /* B1I D1 (rinex 3.03) */
-        if (sigid == 1) return CODE_L2I; /* B1I D2 (rinex 3.03) */
+        if (sigid==0) return CODE_L2I; /* B1I D1 */
+        if (sigid==1) return CODE_L2I; /* B1I D2 */
         if (sigid == 2) return CODE_L7I; /* B2I D1 */
         if (sigid == 3) return CODE_L7I; /* B2I D2 */
+        if (sigid == 4) return CODE_L6I; /* B3I D1 */
+        if (sigid == 5) return CODE_L1P; /* B1 Cp */
+        if (sigid == 6) return CODE_L1D; /* B1 Cd */
+        if (sigid == 7) return CODE_L5P; /* B2 ap */
+        if (sigid == 8) return CODE_L5D; /* B2 ad */
+        if (sigid == 10) return CODE_L6I; /* B3I D2 */
+    }
+    else if (sys == SYS_IRN) {
+        if (sigid==0) return CODE_L5A; /* L5A */
     }
     else if (sys == SYS_SBS) {
-        return CODE_L1C; /* L1C/A (not in [5]) */
+        if (sigid==0) return CODE_L1C; /* L1C/A */
+    }
+    return CODE_NONE;
+}
+/* UBX SigId to signal - combine codes ------------------------*/
+static int ubx_sig_combined(int sys, int sigid)
+{
+    if (sys == SYS_GPS) {
+        if (sigid == 0) return CODE_L1C; /* L1C/A */
+        if (sigid==3) return CODE_L2X; /* L2CL */
+        if (sigid==4) return CODE_L2X; /* L2CM */
+        if (sigid==6) return CODE_L5X; /* L5I */
+        if (sigid==7) return CODE_L5X; /* L5Q */
+    }
+    else if (sys == SYS_GLO) {
+        if (sigid == 0) return CODE_L1C; /* G1C/A (GLO L1 OF) */
+        if (sigid == 2) return CODE_L2C; /* G2C/A (GLO L2 OF) */
+    }
+    else if (sys == SYS_GAL) {
+        if (sigid==0) return CODE_L1X; /* E1C */
+        if (sigid==1) return CODE_L1X; /* E1B */
+        if (sigid==3) return CODE_L5X; /* E5aI */
+        if (sigid==4) return CODE_L5X; /* E5aQ */
+        if (sigid==5) return CODE_L7X; /* E5bI */
+        if (sigid==6) return CODE_L7X; /* E5bQ */
+        if (sigid==8) return CODE_L6X; /* E6B */
+        if (sigid==9) return CODE_L6X; /* E6C */
+        if (sigid==10) return CODE_L6X; /* E6A */
+        }
+    else if (sys == SYS_QZS) {
+        if (sigid == 0) return CODE_L1C; /* L1C/A */
+        if (sigid==1) return CODE_L1C; /* L1S */
+        if (sigid==4) return CODE_L2X; /* L2CM */
+        if (sigid==5) return CODE_L2X; /* L2CL */
+        if (sigid==8) return CODE_L5X; /* L5I */
+        if (sigid==9) return CODE_L5X; /* L5Q */
+    }
+    else if (sys == SYS_CMP) {
+        if (sigid==0) return CODE_L2I; /* B1I D1 */
+        if (sigid==1) return CODE_L2I; /* B1I D2 */
+        if (sigid == 2) return CODE_L7I; /* B2I D1 */
+        if (sigid == 3) return CODE_L7I; /* B2I D2 */
+        if (sigid == 4) return CODE_L6I; /* B3I D1 */
+        if (sigid == 5) return CODE_L1X; /* B1 Cp */
+        if (sigid == 6) return CODE_L1X; /* B1 Cd */
+        if (sigid == 7) return CODE_L5X; /* B2 ap */
+        if (sigid == 8) return CODE_L5X; /* B2 ad */
+        if (sigid == 10) return CODE_L6I; /* B3I D2 */
+    }
+        else if (sys == SYS_IRN) {
+        if (sigid==0) return CODE_L5A; /* L5A */
+    }
+    else if (sys == SYS_SBS) {
+        if (sigid==0) return CODE_L1C; /* L1C/A */
     }
     return CODE_NONE;
 }
 /* signal index in obs data --------------------------------------------------*/
-static int sig_idx(int sys, int code)
+static int sig_idx(int sys, uint8_t code)
 {
+    int idx=code2idx(sys,code),nex=NEXOBS;
+    
     if (sys == SYS_GPS) {
-        if (code==CODE_L1C) return 1;
-        if (code==CODE_L2X) return 2;
-    }
-    else if (sys == SYS_GLO) {
-        if (code==CODE_L1C) return 1;
-        if (code==CODE_L2C) return 2;
+        if (code==CODE_L2S) return (nex<1)?-1:NFREQ;   /* L2CM */
     }
     else if (sys == SYS_GAL) {
-        if (code==CODE_L1X) return 1;
-        if (code==CODE_L7X) return 2; /* E5bI, E5bQ */
+        if (code==CODE_L1B) return (nex<1)?-1:NFREQ;   /* E1B */
+        if (code==CODE_L7I) return (nex<2)?-1:NFREQ+1; /* E5bI */
     }
     else if (sys == SYS_QZS) {
-        if (code==CODE_L1C) return 1;
-        if (code==CODE_L2X) return 2;
+        if (code==CODE_L2S) return (nex<1)?-1:NFREQ;   /* L2CM */
+        if (code==CODE_L1Z) return (nex<2)?-1:NFREQ+1; /* L1S */
     }
-    else if (sys == SYS_CMP) {
-        if (code==CODE_L1I||code==CODE_L2I) return 1;
-        if (code==CODE_L7I) return 2;
-    }
-    else if (sys == SYS_SBS) {
-        if (code==CODE_L1C) return 1;
-    }
-    return 0;
+    return (idx<NFREQ)?idx:-1;
 }
-/* freq index to frequency ---------------------------------------------------*/
-static double sig_freq(int sys, int f, int fcn)
-{
-    static const double freq_glo[8]={FREQ1_GLO,FREQ2_GLO,FREQ3_GLO};
-    static const double dfrq_glo[8]={DFRQ1_GLO,DFRQ2_GLO};
-    static const double freq_bds[8]={FREQ1_CMP,FREQ2_CMP,FREQ3_CMP};
-    
-    if (sys == SYS_GLO) {
-        return freq_glo[f-1]+dfrq_glo[f-1]*fcn;
-    }
-    else if (sys == SYS_CMP) {
-        return freq_bds[f-1];
-    }
-    return CLIGHT/lam_carr[f-1];
-}
-/* 8-bit week -> full week ---------------------------------------------------*/
-static void adj_utcweek(gtime_t time, double *utc)
-{
-    int week;
-    
-    if (utc[3]>=256.0) return;
-    time2gpst(time,&week);
-    utc[3]+=week/256*256;
-    if      (utc[3]<week-128) utc[3]+=256.0;
-    else if (utc[3]>week+128) utc[3]-=256.0;
-}
-/* decode ubx-rxm-raw: raw measurement data ----------------------------------*/
+/* decode UBX-RXM-RAW: raw measurement data ----------------------------------*/
 static int decode_rxmraw(raw_t *raw)
 {
+    uint8_t *p=raw->buff+6;
     gtime_t time;
     double tow,tt,tadj=0.0,toff=0.0,tn;
     int i,j,prn,sat,n=0,nsat,week;
-    unsigned char *p=raw->buff+6;
     char *q;
     
     trace(4,"decode_rxmraw: len=%d\n",raw->len);
@@ -295,7 +343,7 @@ static int decode_rxmraw(raw_t *raw)
         raw->obs.data[n].P[0]  =R8(p+ 8)-toff*CLIGHT;
         raw->obs.data[n].D[0]  =R4(p+16);
         prn                    =U1(p+20);
-        raw->obs.data[n].SNR[0]=(unsigned char)(I1(p+22)*4.0+0.5);
+        raw->obs.data[n].SNR[0]=I1(p+22);
         raw->obs.data[n].LLI[0]=U1(p+23);
         raw->obs.data[n].code[0]=CODE_L1C;
 
@@ -315,9 +363,9 @@ static int decode_rxmraw(raw_t *raw)
         
         for (j=1;j<NFREQ+NEXOBS;j++) {
             raw->obs.data[n].L[j]=raw->obs.data[n].P[j]=0.0;
-            raw->obs.data[n].D[j]=0.0;
-            raw->obs.data[n].SNR[j]=raw->obs.data[n].LLI[j]=0;
-            raw->obs.data[n].qualL[j]=raw->obs.data[n].qualP[j]=0;
+            raw->obs.data[n].D[j]=raw->obs.data[n].SNR[j]=0.0;
+            raw->obs.data[n].Lstd[j]=raw->obs.data[n].Pstd[j]=0.0;
+            raw->obs.data[n].LLI[j]=0;
             raw->obs.data[n].code[j]=CODE_NONE;
         }
         n++;
@@ -326,15 +374,16 @@ static int decode_rxmraw(raw_t *raw)
     raw->obs.n=n;
     return 1;
 }
-/* decode ubx-rxm-rawx: multi-gnss raw measurement data (ref [3][4][5]) ------*/
+/* decode UBX-RXM-RAWX: multi-GNSS raw measurement data (ref [3][4][5]) ------*/
 static int decode_rxmrawx(raw_t *raw)
 {
+    uint8_t *p=raw->buff+6;
     gtime_t time;
-    unsigned char *p=raw->buff+6;
-    char *q,tstr[64];
+    char *q,tstr[40];
     double tow,P,L,D,tn,tadj=0.0,toff=0.0;
-    int i,j,k,f,sys,prn,sat,code,slip,halfv,halfc,LLI,n=0,cpstd_valid,cpstd_slip;
-    int week,nmeas,ver,gnss,svid,sigid,frqid,lockt,cn0,cpstd,prstd,tstat;
+    int i,j,k,idx,sys,prn,sat,code,slip,halfv,halfc,LLI,n=0;
+    int week,nmeas,ver,gnss,svid,sigid,frqid,lockt,cn0,cpstd=0,prstd=0,tstat;
+    int multicode=0, rcvstds=0;
 
     trace(4,"decode_rxmrawx: len=%d\n",raw->len);
     
@@ -367,13 +416,23 @@ static int decode_rxmrawx(raw_t *raw)
         sscanf(q,"-TADJ=%lf",&tadj);
     }
     /* max valid std-dev of carrier-phase (-MAX_STD_CP) */
-    if ((q=strstr(raw->opt,"-MAX_STD_CP="))) {
-        sscanf(q,"-MAX_STD_CP=%d",&cpstd_valid);
-    } else cpstd_valid=MAX_CPSTD_VALID;
+    int cpstd_valid;
+    if (raw->rcvtype == 1)
+        cpstd_valid = MAX_CPSTD_VALID_GEN9; /* F9P */
+    else
+        cpstd_valid = MAX_CPSTD_VALID_GEN8; /* M8T, M8P */
+    q = strstr(raw->opt, "-MAX_STD_CP=");
+    if (q) sscanf(q, "-MAX_STD_CP=%d", &cpstd_valid);
+
     /* slip threshold of std-dev of carrier-phase (-STD_SLIP) */
-    if ((q=strstr(raw->opt,"-STD_SLIP="))) {
-        sscanf(q,"-STD_SLIP=%d",&cpstd_slip);
-    } else cpstd_slip=CPSTD_SLIP;
+    int cpstd_slip = CPSTD_SLIP;
+    q = strstr(raw->opt, "-STD_SLIP=");
+    if (q) sscanf(q, "-STD_SLIP=%d", &cpstd_slip);
+
+    /* use multiple codes for each freq (-MULTICODE) */
+    if (strstr(raw->opt,"-MULTICODE")) multicode=1;
+    /* write rcvr stdevs to unused rinex fields */
+    if (strstr(raw->opt,"-RCVSTDS")) rcvstds=1;
 
     /* time tag adjustment */
     if (tadj>0.0) {
@@ -391,18 +450,18 @@ static int decode_rxmrawx(raw_t *raw)
         frqid=U1(p+23);    /* freqId (fcn + 7) */
         lockt=U2(p+24);    /* locktime (ms) */
         cn0  =U1(p+26);    /* cn0 (dBHz) */
-        prstd=U1(p+27)&15; /* pseudorange std-dev */
-        cpstd=U1(p+28)&15; /* cpStdev (m) */
-        prstd=1<<(prstd>=5?prstd-5:0); /* prstd=2^(x-5) */
+        prstd=U1(p+27)&15; /* pseudorange std-dev: (0.01*2^n meters) */
+        cpstd=U1(p+28)&15; /* cpStdev (n*0.004 m) */
         tstat=U1(p+30);    /* trkStat */
         if (!(tstat&1)) P=0.0;
         if (!(tstat&2)||L==-0.5||cpstd>cpstd_valid) L=0.0; /* invalid phase */
+        if (sigid>1) raw->rcvtype=1;  /* flag as Gen9 receiver */
 
         if (!(sys=ubx_sys(gnss))) {
             trace(2,"ubx rxmrawx: system error gnss=%d\n", gnss);
             continue;
         }
-        prn=svid+(sys==SYS_QZS?MINPRNQZS-1:0);
+        prn=svid+(sys==SYS_QZS?192:0);
         if (!(sat=satno(sys,prn))) {
             if (sys==SYS_GLO&&prn==255) {
                 continue; /* suppress warning for unknown glo satellite */
@@ -410,39 +469,51 @@ static int decode_rxmrawx(raw_t *raw)
             trace(2,"ubx rxmrawx sat number error: sys=%2d prn=%2d\n",sys,prn);
             continue;
         }
+        if (sys==SYS_GLO&&!raw->nav.glo_fcn[prn-1]) {
+            raw->nav.glo_fcn[prn-1]=frqid-7+8;
+        }
         if (ver>=1) {
-            code=ubx_sig(sys,sigid);
-            }
+            if (multicode)
+                code=ubx_sig(sys,sigid);
+            else
+                code=ubx_sig_combined(sys,sigid);
+        }
         else {
             code=(sys==SYS_CMP)?CODE_L2I:((sys==SYS_GAL)?CODE_L1X:CODE_L1C);
         }
         /* signal index in obs data */
-        f=sig_idx(sys,code);
-
-        if (f==0||f>NFREQ+NEXOBS) {
+        if ((idx=sig_idx(sys,code))<0) {
             trace(2,"ubx rxmrawx signal error: sat=%2d sigid=%d\n",sat,sigid);
             continue;
         }
         /* offset by time tag adjustment */
-        if (toff!=0.0&&L!=0.0) {
-            P-=toff*CLIGHT;
-            L-=toff*sig_freq(sys,f,frqid-7);
+        if (toff!=0.0) {
+            P-=P!=0.0?toff*CLIGHT:0.0;
+            L-=L!=0.0?toff*code2freq(sys,code,frqid-7):0.0;
+        }
+        /* half-cycle shift correction for BDS GEO */
+        if (sys==SYS_CMP&&(prn<=5||prn>=59)&&L!=0.0) {
+            L+=0.5;
         }
         if (sys==SYS_SBS)
            halfv=lockt>8000?1:0; /* half-cycle valid */
         else
-            halfv=tstat&4?1:0; /* half cycle valid */
-        halfc=tstat&8?1:0; /* half cycle subtracted from phase */
-        slip=lockt==0||lockt*1E-3<raw->lockt[sat-1][f-1]||
-             halfc!=raw->halfc[sat-1][f-1];
+            halfv=(tstat&4)?1:0; /* half cycle valid */
+        halfc=(tstat&8)?1:0; /* half cycle subtracted from phase */
+        slip=lockt==0||lockt*1E-3<raw->lockt[sat-1][idx]||
+             halfc!=raw->halfc[sat-1][idx];
         if (cpstd>=cpstd_slip) slip=LLI_SLIP;
-        if (slip) raw->lockflag[sat-1][f-1]=slip;
-        raw->lockt[sat-1][f-1]=lockt*1E-3;
-        raw->halfc[sat-1][f-1]=halfc;
-        /* LLI: bit1=slip,bit2=half-cycle-invalid */
+        if (slip) raw->lockflag[sat-1][idx]=slip;
+        raw->lockt[sat-1][idx]=lockt*1E-3;
+        /* LLI: bit0=slip,bit1=half-cycle-unresolved */
         LLI=!halfv&&L!=0.0?LLI_HALFC:0;
-        LLI|=halfc!=raw->halfc[sat-1][f-1]?1:0;
-        if (L!=0.0) LLI|=raw->lockflag[sat-1][f-1]>0.0?LLI_SLIP:0;
+        /* half cycle adjusted */
+        LLI|=halfc?LLI_HALFA:0; 
+        /* set cycle slip if half cycle subtract bit changed state */
+        LLI|=halfc!=raw->halfc[sat-1][idx]?LLI_SLIP:0;
+        raw->halfc[sat-1][idx]=halfc;
+        /* set cycle slip flag if first valid phase since slip */
+        if (L!=0.0) LLI|=raw->lockflag[sat-1][idx]>0.0?LLI_SLIP:0;
 
         for (j=0;j<n;j++) {
             if (raw->obs.data[j].sat==sat) break;
@@ -453,145 +524,32 @@ static int decode_rxmrawx(raw_t *raw)
             raw->obs.data[n].rcv=0;
             for (k=0;k<NFREQ+NEXOBS;k++) {
                 raw->obs.data[n].L[k]=raw->obs.data[n].P[k]=0.0;
-                raw->obs.data[n].qualL[k]=raw->obs.data[n].qualP[k]=0;
-                raw->obs.data[n].D[k]=0.0;
-                raw->obs.data[n].SNR[k]=raw->obs.data[n].LLI[k]=0;
+                raw->obs.data[n].D[k]=raw->obs.data[n].SNR[k]=0.0;
+                raw->obs.data[n].Lstd[k]=raw->obs.data[n].Pstd[k]=0.0;
+                raw->obs.data[n].LLI[k]=0;
                 raw->obs.data[n].code[k]=CODE_NONE;
             }
             n++;
         }
-        prstd=prstd<=9?prstd:9;  /* limit to 9 to fit RINEX format */
-        cpstd=cpstd<=9?cpstd:9;  /* limit to 9 to fit RINEX format */
-        raw->obs.data[j].L[f-1]=L;
-        raw->obs.data[j].P[f-1]=P;
-        raw->obs.data[j].qualL[f-1]=cpstd;
-        raw->obs.data[j].qualP[f-1]=prstd;
-        raw->obs.data[j].D[f-1]=(float)D;
-        raw->obs.data[j].SNR[f-1]=(unsigned char)(cn0*4);
-        raw->obs.data[j].LLI[f-1]=(unsigned char)LLI;
-        raw->obs.data[j].code[f-1]=(unsigned char)code;
-        if (L!=0.0) raw->lockflag[sat-1][f-1]=0;
+        raw->obs.data[j].L[idx]=L;
+        raw->obs.data[j].P[idx]=P;
+        raw->obs.data[j].Lstd[idx] = rcvstds ? cpstd * 0.004 : 0;
+        raw->obs.data[j].Pstd[idx] = rcvstds ? 0.01 * pow(2, prstd) : 0.0;
+        raw->obs.data[j].D[idx]=(float)D;
+        raw->obs.data[j].SNR[idx]=cn0;
+        raw->obs.data[j].LLI[idx]=(uint8_t)LLI;
+        raw->obs.data[j].code[idx]=(uint8_t)code;
+        if (L!=0.0) raw->lockflag[sat-1][idx]=0; /* clear slip carry-forward flag if valid phase*/
     }
     raw->time=time;
     raw->obs.n=n;
     return 1;
 }
-/* save subframe -------------------------------------------------------------*/
-static int save_subfrm(int sat, raw_t *raw)
-{
-    unsigned char *p=raw->buff+6,*q;
-    int i,j,n,id=(U4(p+6)>>2)&0x7;
-    
-    trace(4,"save_subfrm: sat=%2d id=%d\n",sat,id);
-    
-    if (id<1||5<id) return 0;
-    
-    q=raw->subfrm[sat-1]+(id-1)*30;
-    
-    for (i=n=0,p+=2;i<10;i++,p+=4) {
-        for (j=23;j>=0;j--) {
-            *q=(*q<<1)+((U4(p)>>j)&1); if (++n%8==0) q++;
-        }
-    }
-    return id;
-}
-/* decode ephemeris ----------------------------------------------------------*/
-static int decode_ephem(int sat, raw_t *raw)
-{
-    eph_t eph={0};
-    
-    trace(4,"decode_ephem: sat=%2d\n",sat);
-    
-    if (decode_frame(raw->subfrm[sat-1]   ,&eph,NULL,NULL,NULL,NULL)!=1||
-        decode_frame(raw->subfrm[sat-1]+30,&eph,NULL,NULL,NULL,NULL)!=2||
-        decode_frame(raw->subfrm[sat-1]+60,&eph,NULL,NULL,NULL,NULL)!=3) return 0;
-    
-    if (!strstr(raw->opt,"-EPHALL")) {
-        if (eph.iode==raw->nav.eph[sat-1].iode&&
-            eph.iodc==raw->nav.eph[sat-1].iodc) return 0; /* unchanged */
-    }
-    eph.sat=sat;
-    raw->nav.eph[sat-1]=eph;
-    raw->ephsat=sat;
-    return 2;
-}
-/* decode almanac and ion/utc ------------------------------------------------*/
-static int decode_alm1(int sat, raw_t *raw)
-{
-    int sys=satsys(sat,NULL);
-    
-    trace(4,"decode_alm1 : sat=%2d\n",sat);
-    
-    if (sys==SYS_GPS) {
-        decode_frame(raw->subfrm[sat-1]+90,NULL,raw->nav.alm,raw->nav.ion_gps,
-                     raw->nav.utc_gps,&raw->nav.leaps);
-        adj_utcweek(raw->time,raw->nav.utc_gps);
-    }
-    else if (sys==SYS_QZS) {
-        decode_frame(raw->subfrm[sat-1]+90,NULL,raw->nav.alm,raw->nav.ion_qzs,
-                     raw->nav.utc_qzs,&raw->nav.leaps);
-        adj_utcweek(raw->time,raw->nav.utc_qzs);
-    }
-    return 9;
-}
-/* decode almanac ------------------------------------------------------------*/
-static int decode_alm2(int sat, raw_t *raw)
-{
-    int sys=satsys(sat,NULL);
-    
-    trace(4,"decode_alm2 : sat=%2d\n",sat);
-    
-    if (sys==SYS_GPS) {
-        decode_frame(raw->subfrm[sat-1]+120,NULL,raw->nav.alm,NULL,NULL,NULL);
-    }
-    else if (sys==SYS_QZS) {
-        decode_frame(raw->subfrm[sat-1]+120,NULL,raw->nav.alm,raw->nav.ion_qzs,
-                     raw->nav.utc_qzs,&raw->nav.leaps);
-        adj_utcweek(raw->time,raw->nav.utc_qzs);
-    }
-    return  0;
-}
-/* decode ubx-rxm-sfrb: subframe buffer --------------------------------------*/
-static int decode_rxmsfrb(raw_t *raw)
-{
-    unsigned int words[10];
-    int i,prn,sat,sys,id;
-    unsigned char *p=raw->buff+6;
-    
-    trace(4,"decode_rxmsfrb: len=%d\n",raw->len);
-    
-    if (raw->outtype) {
-        sprintf(raw->msgtype,"UBX RXM-SFRB  (%4d): prn=%2d",raw->len,U1(p+1));
-    }
-    if (raw->len<42) {
-        trace(2,"ubx rxmsfrb length error: len=%d\n",raw->len);
-        return -1;
-    }
-    prn=U1(p+1);
-    if (!(sat=satno(MINPRNSBS<=prn?SYS_SBS:SYS_GPS,prn))) {
-        trace(2,"ubx rxmsfrb satellite number error: prn=%d\n",prn);
-        return -1;
-    }
-    sys=satsys(sat,&prn);
-    
-    if (sys==SYS_GPS) {
-        id=save_subfrm(sat,raw);
-        if (id==3) return decode_ephem(sat,raw);
-        if (id==4) return decode_alm1 (sat,raw);
-        if (id==5) return decode_alm2 (sat,raw);
-        return 0;
-    }
-    else if (sys==SYS_SBS) {
-        for (i=0,p+=2;i<10;i++,p+=4) words[i]=U4(p);
-        return sbsdecodemsg(raw->time,prn,words,&raw->sbsmsg)?3:0;
-    }
-    return 0;
-}
-/* decode ubx-nav-sol: navigation solution -----------------------------------*/
+/* decode UBX-NAV-SOL: navigation solution -----------------------------------*/
 static int decode_navsol(raw_t *raw)
 {
+    uint8_t *p=raw->buff+6;
     int itow,ftow,week;
-    unsigned char *p=raw->buff+6;
     
     trace(4,"decode_navsol: len=%d\n",raw->len);
     
@@ -606,11 +564,11 @@ static int decode_navsol(raw_t *raw)
     }
     return 0;
 }
-/* decode ubx-nav-timegps: gps time solution ---------------------------------*/
+/* decode UBX-NAV-TIMEGPS: GPS time solution ---------------------------------*/
 static int decode_navtime(raw_t *raw)
 {
     int itow,ftow,week;
-    unsigned char *p=raw->buff+6;
+    uint8_t *p=raw->buff+6;
     
     trace(4,"decode_navtime: len=%d\n",raw->len);
     
@@ -625,14 +583,14 @@ static int decode_navtime(raw_t *raw)
     }
     return 0;
 }
-/* decode ubx-trk-meas: trace measurement data -------------------------------*/
+/* decode UBX-TRK-MEAS: trace measurement data (unofficial) ------------------*/
 static int decode_trkmeas(raw_t *raw)
 {
     static double adrs[MAXSAT]={0};
+    uint8_t *p=raw->buff+6;
     gtime_t time;
     double ts,tr=-1.0,t,tau,utc_gpst,snr,adr,dop;
     int i,j,n=0,nch,sys,prn,sat,qi,frq,flag,lock1,lock2,week,fw=0;
-    unsigned char *p=raw->buff+6;
     char *q;
     /* adjustment to code measurement in meters, based on GLONASS freq,
        values based on difference between TRK_MEAS values and  RXM-RAWX values */
@@ -674,6 +632,9 @@ static int decode_trkmeas(raw_t *raw)
     time=gpst2time(week,tr);
     
     utc_gpst=timediff(gpst2utc(time),time);
+
+    int rcvstds = 0;
+    if (strstr(raw->opt,"-RCVSTDS")) rcvstds=1;
     
     for (i=0,p=raw->buff+110;i<nch;i++,p+=56) {
         
@@ -714,7 +675,7 @@ static int decode_trkmeas(raw_t *raw)
         if (lock2==0||lock2<raw->lockt[sat-1][0]) raw->lockt[sat-1][1]=1.0;
         raw->lockt[sat-1][0]=lock2;
         
-#if 0 /* for debug */
+#ifdef RTK_DISABLED /* for debug */
         trace(2,"[%2d] qi=%d sys=%d prn=%3d frq=%2d flag=%02X ?=%02X %02X "
               "%02X %02X %02X %02X %02X lock=%3d %3d ts=%10.3f snr=%4.1f "
               "dop=%9.3f adr=%13.3f %6.3f\n",U1(p),qi,U1(p+4),prn,frq,flag,
@@ -732,9 +693,9 @@ static int decode_trkmeas(raw_t *raw)
         raw->obs.data[n].P[0]=tau*CLIGHT;
         raw->obs.data[n].L[0]=-adr;
         raw->obs.data[n].D[0]=(float)dop;
-        raw->obs.data[n].SNR[0]=(unsigned char)(snr*4.0);
+        raw->obs.data[n].SNR[0]=snr;
         raw->obs.data[n].code[0]=sys==SYS_CMP?CODE_L2I:CODE_L1C;
-        raw->obs.data[n].qualL[0]=8-qi;
+        raw->obs.data[n].Lstd[0] = rcvstds ? (8 - qi) * 0.004 : 0;
         raw->obs.data[n].LLI[0]=raw->lockt[sat-1][1]>0.0?1:0;
         if (sys==SYS_SBS) { /* half-cycle valid */
             raw->obs.data[n].LLI[0]|=lock2>142?0:2;
@@ -750,9 +711,9 @@ static int decode_trkmeas(raw_t *raw)
         }
         for (j=1;j<NFREQ+NEXOBS;j++) {
             raw->obs.data[n].L[j]=raw->obs.data[n].P[j]=0.0;
-            raw->obs.data[n].D[j]=0.0;
-            raw->obs.data[n].SNR[j]=raw->obs.data[n].LLI[j]=0;
-            raw->obs.data[n].qualL[j]=raw->obs.data[n].qualP[j]=0;
+            raw->obs.data[n].D[j]=raw->obs.data[n].SNR[j]=0.0;
+            raw->obs.data[n].Lstd[j]=raw->obs.data[n].Pstd[j]=0.0;
+            raw->obs.data[n].LLI[j]=0;
             raw->obs.data[n].code[j]=CODE_NONE;
         }
         n++;
@@ -762,14 +723,14 @@ static int decode_trkmeas(raw_t *raw)
     raw->obs.n=n;
     return 1;
 }
-/* decode ubx-trkd5: trace measurement data ----------------------------------*/
+/* decode UBX-TRKD5: trace measurement data (unofficial) ---------------------*/
 static int decode_trkd5(raw_t *raw)
 {
     static double adrs[MAXSAT]={0};
     gtime_t time;
     double ts,tr=-1.0,t,tau,adr,dop,snr,utc_gpst;
     int i,j,n=0,type,off,len,sys,prn,sat,qi,frq,flag,week;
-    unsigned char *p=raw->buff+6;
+    uint8_t *p=raw->buff+6;
     
     trace(4,"decode_trkd5: len=%d\n",raw->len);
     
@@ -786,10 +747,11 @@ static int decode_trkd5(raw_t *raw)
         default: off=78; len=56; break;
     }
     for (i=0,p=raw->buff+off;p-raw->buff<raw->len-2;i++,p+=len) {
-        if (U1(p+41)<4) continue;
+        qi=U1(p+41)&7;
+        if (qi<4||7<qi) continue;
         t=I8(p)*P2_32/1000.0;
         if (ubx_sys(U1(p+56))==SYS_GLO) t-=10800.0+utc_gpst;
-        if (t>tr) tr=t;
+        if (t>tr) {tr=t; break;}
     }
     if (tr<0.0) return 0;
     
@@ -801,7 +763,8 @@ static int decode_trkd5(raw_t *raw)
     else if (tr>t+302400.0) week--;
     time=gpst2time(week,tr);
     
-    trace(4,"time=%s\n",time_str(time,0));
+    char tstr[40];
+    trace(4,"time=%s\n",time2str(time,tstr,0));
     
     for (i=0,p=raw->buff+off;p-raw->buff<raw->len-2;i++,p+=len) {
         
@@ -841,7 +804,7 @@ static int decode_trkd5(raw_t *raw)
         
         if (snr<=10.0) raw->lockt[sat-1][1]=1.0;
         
-#if 0 /* for debug */
+#ifdef RTK_DISABLED /* for debug */
         trace(2,"[%2d] qi=%d sys=%d prn=%3d frq=%2d flag=%02X ts=%1.3f "
               "snr=%4.1f dop=%9.3f adr=%13.3f %6.3f\n",U1(p+35),qi,U1(p+56),
               prn,frq,flag,ts,snr,dop,adr,
@@ -857,15 +820,15 @@ static int decode_trkd5(raw_t *raw)
         raw->obs.data[n].P[0]=tau*CLIGHT;
         raw->obs.data[n].L[0]=-adr;
         raw->obs.data[n].D[0]=(float)dop;
-        raw->obs.data[n].SNR[0]=(unsigned char)(snr*4.0);
+        raw->obs.data[n].SNR[0]=snr;
         raw->obs.data[n].code[0]=sys==SYS_CMP?CODE_L2I:CODE_L1C;
         raw->obs.data[n].LLI[0]=raw->lockt[sat-1][1]>0.0?1:0;
         raw->lockt[sat-1][1]=0.0;
         
         for (j=1;j<NFREQ+NEXOBS;j++) {
             raw->obs.data[n].L[j]=raw->obs.data[n].P[j]=0.0;
-            raw->obs.data[n].D[j]=0.0;
-            raw->obs.data[n].SNR[j]=raw->obs.data[n].LLI[j]=0;
+            raw->obs.data[n].D[j]=raw->obs.data[n].SNR[j]=0.0;
+            raw->obs.data[n].LLI[j]=0;
             raw->obs.data[n].code[j]=CODE_NONE;
         }
         n++;
@@ -875,195 +838,302 @@ static int decode_trkd5(raw_t *raw)
     raw->obs.n=n;
     return 1;
 }
-/* decode gps and qzss navigation data ---------------------------------------*/
-static int decode_nav(raw_t *raw, int sat, int off)
+/* UTC 8-bit week -> full week -----------------------------------------------*/
+static void adj_utcweek(gtime_t time, double *utc)
 {
-    unsigned int words[10];
-    int i,id;
-    unsigned char *p=raw->buff+6+off;
+    int week;
     
-    if (raw->len<48+off) {
-        trace(2,"ubx rawsfrbx length error: sat=%d len=%d\n",sat,raw->len);
-        return -1;
-    }
-    if ((U4(p)>>24)==PREAMB_CNAV) {
-        trace(3,"ubx rawsfrbx cnav not supported sat=%d prn=%d\n",sat,
-              (U4(p)>>18)&0x3F);
-        return 0;
-    }
-    for (i=0;i<10;i++,p+=4) words[i]=U4(p)>>6; /* 24 bits without parity */
-    
-    id=(words[1]>>2)&7;
-    if (id<1||5<id) {
-        trace(2,"ubx rawsfrbx subfrm id error: sat=%2d id=%d len=%d\n",sat,id,
-              raw->len);
-        return -1;
-    }
-    for (i=0;i<10;i++) {
-        setbitu(raw->subfrm[sat-1]+(id-1)*30,i*24,24,words[i]);
-    }
-    if (id==3) return decode_ephem(sat,raw);
-    if (id==4) return decode_alm1 (sat,raw);
-    if (id==5) return decode_alm2 (sat,raw);
-    return 0;
+    time2gpst(time,&week);
+    utc[3]+=week/256*256;
+    if      (utc[3]<week-127) utc[3]+=256.0;
+    else if (utc[3]>week+127) utc[3]-=256.0;
+    utc[5]+=utc[3]/256*256;
+    if      (utc[5]<utc[3]-127) utc[5]+=256.0;
+    else if (utc[5]>utc[3]+127) utc[5]-=256.0;
 }
-/* decode galileo navigation data --------------------------------------------*/
-static int decode_enav(raw_t *raw, int sat, int off)
+/* decode GPS/QZSS ephemeris -------------------------------------------------*/
+static int decode_eph(raw_t *raw, int sat)
 {
     eph_t eph={0};
-    unsigned char *p=raw->buff+6+off,buff[32],crc_buff[26]={0};
-    int i,j,k,part1,page1,part2,page2,type;
+    int sys = satsys(sat, NULL);
+    if (!decode_frame(raw->subfrm[sat-1],sys,&eph,NULL,NULL,NULL)) return 0;
     
-    if (raw->len<44+off) {
-        trace(2,"ubx rawsfrbx length error: sat=%d len=%d\n",sat,raw->len);
-        return -1;
-    }
-    for (i=k=0;i<8;i++,p+=4) for (j=0;j<4;j++) {
-        buff[k++]=p[3-j];
-    }
-    part1=getbitu(buff   ,0,1);
-    page1=getbitu(buff   ,1,1);
-    part2=getbitu(buff+16,0,1);
-    page2=getbitu(buff+16,1,1);
-    
-    /* skip alert page */
-    if (page1==1||page2==1) return 0;
-    
-    /* test even-odd parts */
-    if (part1!=0||part2!=1) {
-        trace(2,"ubx rawsfrbx gal page even/odd error: sat=%2d\n",sat);
-        return -1;
-    }
-    /* test crc (4(pad) + 114 + 82 bits) */
-    for (i=0,j=  4;i<15;i++,j+=8) setbitu(crc_buff,j,8,getbitu(buff   ,i*8,8));
-    for (i=0,j=118;i<11;i++,j+=8) setbitu(crc_buff,j,8,getbitu(buff+16,i*8,8));
-    if (rtk_crc24q(crc_buff,25)!=getbitu(buff+16,82,24)) {
-        trace(2,"ubx rawsfrbx gal page crc error: sat=%2d\n",sat);
-        return -1;
-    }
-    type=getbitu(buff,2,6); /* word type */
-    
-    /* skip word except for ephemeris, iono, utc parameters */
-    if (type>6) return 0;
-    
-    /* clear word 0-6 flags */
-    if (type==2) raw->subfrm[sat-1][112]=0;
-    
-    /* save page data (112 + 16 bits) to frame buffer */
-    k=type*16;
-    for (i=0,j=2;i<14;i++,j+=8) raw->subfrm[sat-1][k++]=getbitu(buff   ,j,8);
-    for (i=0,j=2;i< 2;i++,j+=8) raw->subfrm[sat-1][k++]=getbitu(buff+16,j,8);
-    
-    /* test word 0-6 flags */
-    raw->subfrm[sat-1][112]|=(1<<type);
-    if (raw->subfrm[sat-1][112]!=0x7F) return 0;
-    
-    if (strstr(raw->opt,"-GALFNAV")) {
-        return 0;
-    }
-    /* decode galileo inav ephemeris */
-    if (!decode_gal_inav(raw->subfrm[sat-1],&eph)) {
-        return 0;
-    }
-    /* test svid consistency */
-    if (eph.sat!=sat) {
-        trace(2,"ubx rawsfrbx gal svid error: sat=%2d %2d\n",sat,eph.sat);
-        return -1;
-    }
     if (!strstr(raw->opt,"-EPHALL")) {
-        if (eph.iode==raw->nav.eph[sat-1].iode&& /* unchanged */
+        if (eph.iode==raw->nav.eph[sat-1].iode&&
+            eph.iodc==raw->nav.eph[sat-1].iodc&&
             timediff(eph.toe,raw->nav.eph[sat-1].toe)==0.0&&
             timediff(eph.toc,raw->nav.eph[sat-1].toc)==0.0) return 0;
     }
     eph.sat=sat;
     raw->nav.eph[sat-1]=eph;
     raw->ephsat=sat;
+    raw->ephset=0;
     return 2;
 }
-/* decode beidou navigation data ---------------------------------------------*/
+/* decode GPS/QZSS ION/UTC parameters ----------------------------------------*/
+static int decode_ionutc(raw_t *raw, int sat)
+{
+    double ion[8],utc[8];
+    int sys=satsys(sat,NULL);
+    if (!decode_frame(raw->subfrm[sat-1],sys,NULL,NULL,ion,utc)) return 0;
+    
+    adj_utcweek(raw->time,utc);
+    if (sys==SYS_QZS) {
+        matcpy(raw->nav.ion_qzs,ion,8,1);
+        matcpy(raw->nav.utc_qzs,utc,8,1);
+    }
+    else {
+        matcpy(raw->nav.ion_gps,ion,8,1);
+        matcpy(raw->nav.utc_gps,utc,8,1);
+    }
+    return 9;
+}
+/* decode GPS/QZSS navigation data -------------------------------------------*/
+static int decode_nav(raw_t *raw, int sat, int off)
+{
+    uint8_t *p=raw->buff+6+off,buff[30];
+    int i,id,ret;
+    
+    if (raw->len<48+off) {
+        trace(2,"ubx rxmsfrbx nav length error: sat=%d len=%d\n",sat,raw->len);
+        return -1;
+    }
+    if ((U4(p)>>24)==PREAMB_CNAV) {
+        trace(3,"ubx rxmsfrbx nav unsupported sat=%d len=%d\n",sat,raw->len);
+        return 0;
+    }
+    for (i=0;i<10;i++,p+=4) { /* 24 x 10 bits w/o parity */
+        setbitu(buff,24*i,24,U4(p)>>6);
+    }
+    id=getbitu(buff,43,3);
+    if (id<1||id>5) {
+        trace(2,"ubx rxmsfrbx nav subframe id error: sat=%d id=%d\n",sat,id);
+        return -1;
+    }
+    memcpy(raw->subfrm[sat-1]+(id-1)*30,buff,30);
+    
+    if (id==3) {
+        return decode_eph(raw,sat);
+    }
+    if (id==4||id==5) {
+        ret=decode_ionutc(raw,sat);
+        memset(raw->subfrm[sat-1]+(id-1)*30,0,30);
+        return ret;
+    }
+    return 0;
+}
+/* decode Galileo I/NAV navigation data --------------------------------------*/
+static int decode_inav(raw_t *raw, int sat, int off)
+{
+    if (strstr(raw->opt, "-GALFNAV")) return 0;
+    eph_t eph={0};
+    double ion[4]={0},utc[8]={0};
+    uint8_t *p=raw->buff+6+off,buff[32],crc_buff[26]={0};
+    int i,j,part1,page1,part2,page2,type;
+    
+    if (raw->len<40+off) {
+        trace(2,"ubx rxmsfrbx inav length error: sat=%d len=%d\n",sat,raw->len);
+        return -1;
+    }
+    if (raw->len<36+off) return 0; /* E5b I/NAV */
+    
+    for (i=0;i<8;i++,p+=4) {
+        setbitu(buff,32*i,32,U4(p));
+    }
+    part1=getbitu(buff   ,0,1);
+    page1=getbitu(buff   ,1,1);
+    part2=getbitu(buff,128,1);
+    page2=getbitu(buff,129,1);
+    
+    if (part1!=0||part2!=1) {
+        trace(3,"ubx rxmsfrbx inav page even/odd error: sat=%d\n",sat);
+        return -1;
+    }
+    if (page1==1||page2==1) return 0; /* alert page */
+    
+    /* test crc (4(pad) + 114 + 82 bits) */
+    for (i=0,j=  4;i<15;i++,j+=8) setbitu(crc_buff,j,8,getbitu(buff   ,i*8,8));
+    for (i=0,j=118;i<11;i++,j+=8) setbitu(crc_buff,j,8,getbitu(buff,i*8+128,8));
+    if (rtk_crc24q(crc_buff,25)!=getbitu(buff,128+82,24)) {
+        trace(2,"ubx rxmsfrbx inav crc error: sat=%d\n",sat);
+        return -1;
+    }
+    type=getbitu(buff,2,6); /* word type */
+    
+    if (type>6) return 0;
+    
+    /* save 128 (112:even+16:odd) bits word */
+    for (i=0,j=2;i<14;i++,j+=8) {
+        raw->subfrm[sat-1][type*16+i]=getbitu(buff,j,8);
+    }
+    for (i=14,j=130;i<16;i++,j+=8) {
+        raw->subfrm[sat-1][type*16+i]=getbitu(buff,j,8);
+    }
+    if (type!=5) return 0;
+    if (!decode_gal_inav(raw->subfrm[sat-1],&eph,ion,utc)) return 0;
+        
+    if (eph.sat!=sat) {
+        trace(2,"ubx rxmsfrbx inav satellite error: sat=%d %d\n",sat,eph.sat);
+        return -1;
+    }
+    eph.code|=(1<<0); /* data source: E1 */
+    
+    adj_utcweek(raw->time,utc);
+    matcpy(raw->nav.ion_gal,ion,4,1);
+    matcpy(raw->nav.utc_gal,utc,8,1);
+    
+    if (!strstr(raw->opt,"-EPHALL")) {
+        if (eph.iode==raw->nav.eph[sat-1].iode&&
+            timediff(eph.toe,raw->nav.eph[sat-1].toe)==0.0&&
+            timediff(eph.toc,raw->nav.eph[sat-1].toc)==0.0) return 0;
+    }
+    raw->nav.eph[sat-1]=eph;
+    raw->ephsat=sat;
+    raw->ephset=0; /* 0:I/NAV */
+    return 2;
+}
+// Decode Galileo F/NAV navigation data --------------------------------------
+static int decode_fnav(raw_t *raw, int sat, int off)
+{
+    if (strstr(raw->opt, "-GALINAV")) return 0;
+
+    if (raw->len < 40 + off) {
+        trace(2,"ubx rxmsfrbx fnav length error: sat=%d len=%d\n", sat, raw->len);
+        return -1;
+    }
+
+    uint8_t buff[32];
+    for (int i = 0; i < 8; i++) {
+      setbitu(buff, 32 * i, 32, U4(raw->buff + 6 + off + 4 * i));  // 244 bits page.
+    }
+    int type = getbitu(buff, 0, 6);  // Page type.
+    if (type == 63) return 0;  // Dummy page.
+    if (type < 1 || type > 6) {
+      trace(2, "ubx rxmsfrbx fnav page type error: sat=%d type=%d\n", sat, type);
+      return -1;
+    }
+
+    // Save 244 bits page (31 bytes * 6 page).
+    memcpy(raw->subfrm[sat - 1] + 128 + (type - 1) * 31, buff, 31);
+
+    if (type != 4) return 0;
+    eph_t eph = {0};
+    double ion[4] = {0}, utc[8] = {0};
+    if (!decode_gal_fnav(raw->subfrm[sat - 1] + 128, &eph, ion, utc)) return 0;
+
+    if (eph.sat != sat) {
+        trace(2,"ubx rxmsfrbx fnav satellite error: sat=%d %d\n", sat, eph.sat);
+        return -1;
+    }
+    // Data source: E5a.
+    eph.code |= (1 << 1) | (1 << 8);
+
+    adj_utcweek(raw->time, utc);
+    matcpy(raw->nav.ion_gal, ion, 4, 1);
+    matcpy(raw->nav.utc_gal, utc, 8, 1);
+
+    if (!strstr(raw->opt, "-EPHALL")) {
+      if (eph.iode == raw->nav.eph[sat - 1 + MAXSAT].iode &&
+          fabs(timediff(eph.toe, raw->nav.eph[sat - 1 + MAXSAT].toe)) < 1e-9 &&
+          fabs(timediff(eph.toc, raw->nav.eph[sat - 1 + MAXSAT].toc)) < 1e-9)
+        return 0;
+    }
+    raw->nav.eph[sat - 1 + MAXSAT] = eph;
+    raw->ephsat = sat;
+    raw->ephset = 1;  // 1:F/NAV
+    return 2;
+}
+/* decode BDS navigation data ------------------------------------------------*/
 static int decode_cnav(raw_t *raw, int sat, int off)
 {
     eph_t eph={0};
-    unsigned int words[10];
+    double ion[8],utc[8];
+    uint8_t *p=raw->buff+6+off,buff[38]={0};
     int i,id,pgn,prn;
-    unsigned char *p=raw->buff+6+off;
     
     if (raw->len<48+off) {
-        trace(2,"ubx rawsfrbx length error: sat=%d len=%d\n",sat,raw->len);
+        trace(2,"ubx rxmsfrbx cnav length error: sat=%d len=%d\n",sat,raw->len);
         return -1;
     }
-    for (i=0;i<10;i++,p+=4) words[i]=U4(p)&0x3FFFFFFF; /* 30 bits */
-    
-    satsys(sat,&prn);
-    id=(words[0]>>12)&0x07; /* subframe id (3bit) */
+    for (i=0;i<10;i++,p+=4) {
+        setbitu(buff,30*i,30,U4(p));
+    }
+    id=getbitu(buff,15,3); /* subframe ID */
     if (id<1||5<id) {
-        trace(2,"ubx rawsfrbx subfrm id error: sat=%2d\n",sat);
+        trace(2,"ubx rxmsfrbx cnav subframe id error: sat=%2d\n",sat);
         return -1;
     }
-    if (prn>5&&prn<59) { /* IGSO/MEO */
+    satsys(sat,&prn);
+    
+    if (prn>=6&&prn<=58) { /* IGSO/MEO */
+        memcpy(raw->subfrm[sat-1]+(id-1)*38,buff,38);
         
-        for (i=0;i<10;i++) {
-            setbitu(raw->subfrm[sat-1]+(id-1)*38,i*30,30,words[i]);
+        if (id==3) {
+            if (!decode_bds_d1(raw->subfrm[sat-1],&eph,NULL,NULL)) return 0;
         }
-        if (id!=3) return 0;
-        
-        /* decode beidou D1 ephemeris */
-        if (!decode_bds_d1(raw->subfrm[sat-1],&eph)) return 0;
+        else if (id==5) {
+            if (!decode_bds_d1(raw->subfrm[sat-1],NULL,ion,utc)) return 0;
+            matcpy(raw->nav.ion_cmp,ion,8,1);
+            matcpy(raw->nav.utc_cmp,utc,8,1);
+            return 9;
+        }
+        else return 0;
     }
-    else { /* GEO (C01-05, C59-63) */
-        if (id!=1) return 0;
-        
-        /* subframe 1 */
-        pgn=(words[1]>>14)&0x0F; /* page number (4bit) */
-        if (pgn<1||10<pgn) {
-            trace(2,"ubx rawsfrbx page number error: sat=%2d\n",sat);
-            return -1;
+    else { /* GEO */
+        if (id == 1) {
+          pgn = getbitu(buff, 42, 4); // Page numuber.
+          if (pgn < 1 || pgn > 10) return 0;
+          memcpy(raw->subfrm[sat-1]+(pgn-1)*38,buff,38);
+          if (pgn!=10) return 0;
+          if (!decode_bds_d2(raw->subfrm[sat-1],&eph,NULL)) return 0;
         }
-        for (i=0;i<10;i++) {
-            setbitu(raw->subfrm[sat-1]+(pgn-1)*38,i*30,30,words[i]);
+        else if (id == 5) {
+          int pgn = getbitu(buff, 43, 7); // Page number.
+          if (pgn != 102) return 0;
+          memcpy(raw->subfrm[sat-1]+10*38,buff,38);
+          if (!decode_bds_d2(raw->subfrm[sat-1],NULL,utc)) return 0;
+          matcpy(raw->nav.utc_cmp,utc,8,1);
+          return 9;
         }
-        if (pgn!=10) return 0;
-        
-        /* decode beidou D2 ephemeris */
-        if (!decode_bds_d2(raw->subfrm[sat-1],&eph)) return 0;
+        else return 0;
     }
     if (!strstr(raw->opt,"-EPHALL")) {
-        if (timediff(eph.toe,raw->nav.eph[sat-1].toe)==0.0&&
-            eph.iode==raw->nav.eph[sat-1].iode&&
-            eph.iodc==raw->nav.eph[sat-1].iodc) return 0; /* unchanged */
+        if (timediff(eph.toe,raw->nav.eph[sat-1].toe)==0.0) return 0;
     }
     eph.sat=sat;
     raw->nav.eph[sat-1]=eph;
     raw->ephsat=sat;
+    raw->ephset=0;
     return 2;
 }
-/* decode glonass navigation data --------------------------------------------*/
+/* decode GLONASS navigation data --------------------------------------------*/
 static int decode_gnav(raw_t *raw, int sat, int off, int frq)
 {
     geph_t geph={0};
+    double utc_glo[8]={0};
     int i,j,k,m,prn;
-    unsigned char *p=raw->buff+6+off,buff[64],*fid;
+    uint8_t *p=raw->buff+6+off,buff[64],*fid;
     
     satsys(sat,&prn);
     
     if (raw->len<24+off) {
-        trace(2,"ubx rawsfrbx gnav length error: len=%d\n",raw->len);
+        trace(2,"ubx rxmsfrbx gnav length error: len=%d\n",raw->len);
         return -1;
     }
     for (i=k=0;i<4;i++,p+=4) for (j=0;j<4;j++) {
         buff[k++]=p[3-j];
     }
-    /* test hamming of glonass string */
+    /* test hamming of GLONASS string */
     if (!test_glostr(buff)) {
-        trace(2,"ubx rawsfrbx glo string hamming error: sat=%2d\n",sat);
+        trace(2,"ubx rxmsfrbx gnav hamming error: sat=%2d\n",sat);
         return -1;
     }
     m=getbitu(buff,1,4);
     if (m<1||15<m) {
-        trace(2,"ubx rawsfrbx glo string no error: sat=%2d\n",sat);
+        trace(2,"ubx rxmsfrbx gnav string no error: sat=%2d\n",sat);
         return -1;
     }
-    /* flush frame buffer if frame-id changed */
+    /* flush frame buffer if frame-ID changed */
     fid=raw->subfrm[sat-1]+150;
     if (fid[0]!=buff[12]||fid[1]!=buff[13]) {
         for (i=0;i<4;i++) memset(raw->subfrm[sat-1]+i*10,0,10);
@@ -1071,83 +1141,114 @@ static int decode_gnav(raw_t *raw, int sat, int off, int frq)
     }
     memcpy(raw->subfrm[sat-1]+(m-1)*10,buff,10);
     
-    if (m!=4) return 0;
-    
-    /* decode glonass ephemeris strings */
-    geph.tof=raw->time;
-    if (!decode_glostr(raw->subfrm[sat-1],&geph)||geph.sat!=sat) return 0;
-    geph.frq=frq-7;
-    
-    if (!strstr(raw->opt,"-EPHALL")) {
-        if (geph.iode==raw->nav.geph[prn-1].iode) return 0; /* unchanged */
+    if (m==4) {
+        /* decode GLONASS ephemeris strings */
+        geph.tof=raw->time;
+        if (!decode_glostr(raw->subfrm[sat-1],&geph,NULL)||geph.sat!=sat) {
+            return 0;
+        }
+        geph.frq=frq-7;
+        
+        if (!strstr(raw->opt,"-EPHALL")) {
+            if (geph.iode==raw->nav.geph[prn-1].iode) return 0;
+        }
+        raw->nav.geph[prn-1]=geph;
+        raw->ephsat=sat;
+        raw->ephset=0;
+        return 2;
     }
-    raw->nav.geph[prn-1]=geph;
-    raw->ephsat=sat;
-    return 2;
+    else if (m==5) {
+        if (!decode_glostr(raw->subfrm[sat-1],NULL,utc_glo)) return 0;
+        matcpy(raw->nav.utc_glo,utc_glo,8,1);
+        return 9;
+    }
+    return 0;
 }
-/* decode sbas navigation data -----------------------------------------------*/
-static int decode_snav(raw_t *raw, int sat, int off)
+/* decode SBAS navigation data -----------------------------------------------*/
+static int decode_snav(raw_t *raw, int prn, int off)
 {
-    int i,j,k,prn,tow,week;
-    unsigned char *p=raw->buff+6+off,buff[64];
+    int i,tow,week;
+    uint8_t *p=raw->buff+6+off,buff[32];
     
     if (raw->len<40+off) {
-        trace(2,"ubx rawsfrbx snav length error: len=%d\n",raw->len);
+        trace(2,"ubx rxmsfrbx snav length error: len=%d\n",raw->len);
         return -1;
     }
     tow=(int)time2gpst(timeadd(raw->time,-1.0),&week);
-    satsys(sat,&prn);
     raw->sbsmsg.prn=prn;
     raw->sbsmsg.tow=tow;
     raw->sbsmsg.week=week;
-    for (i=k=0;i<8;i++,p+=4) for (j=0;j<4;j++) {
-        buff[k++]=p[3-j];
+    for (i=0;i<8;i++,p+=4) {
+        setbitu(buff,32*i,32,U4(p));
     }
     memcpy(raw->sbsmsg.msg,buff,29);
     raw->sbsmsg.msg[28]&=0xC0;
     return 3;
 }
-/* decode ubx-rxm-sfrbx: raw subframe data (ref [3][4][5]) -------------------*/
+/* decode UBX-RXM-SFRBX: raw subframe data (ref [3][4][5]) -------------------*/
 static int decode_rxmsfrbx(raw_t *raw)
 {
+    uint8_t *p=raw->buff+6;
     int prn,sat,sys;
-    unsigned char *p=raw->buff+6;
     
     trace(4,"decode_rxmsfrbx: len=%d\n",raw->len);
     
     if (raw->outtype) {
-        sprintf(raw->msgtype,"UBX RXM-SFRBX (%4d): sys=%d prn=%3d",raw->len,
-                U1(p),U1(p+1));
+        sprintf(raw->msgtype,"UBX RXM-SFRBX (%4d): sys=%d prn=%3d sigid=%d",raw->len,
+                U1(p),U1(p+1),U1(p+2));
     }
     if (!(sys=ubx_sys(U1(p)))) {
         trace(2,"ubx rxmsfrbx sys id error: sys=%d\n",U1(p));
         return -1;
     }
-    prn=U1(p+1)+(sys==SYS_QZS?192:0);
+    prn=U1(p+1)+((sys==SYS_QZS)?192:0);
     if (!(sat=satno(sys,prn))) {
         if (sys==SYS_GLO&&prn==255) {
-            return 0; /* suppress error for unknown glo satellite */
+            return 0; /* suppress error for unknown GLONASS satellite */
         }
         trace(2,"ubx rxmsfrbx sat number error: sys=%d prn=%d\n",sys,prn);
         return -1;
     }
+    if (sys==SYS_QZS&&raw->len==52) { /* QZSS L1S */
+        sys=SYS_SBS;
+        prn-=10;
+    }
     switch (sys) {
         case SYS_GPS: return decode_nav (raw,sat,8);
         case SYS_QZS: return decode_nav (raw,sat,8);
-        case SYS_GAL: return decode_enav(raw,sat,8);
-        case SYS_CMP: return decode_cnav(raw,sat,8);
+        case SYS_GAL:
+          if (U1(p + 2) == 8) {
+            // Signal E6B, E6 CNAV.
+            trace(3, "ubx rxmsfrbx Galileo E6 CNAV unsupported: sys=%d prn=%3d sigid=%d\n", U1(p), U1(p + 1), U1(p + 2));
+            return 0;
+          }
+          if (U1(p + 2) == 3) {
+            // Signal E5a, F/NAV
+            return decode_fnav(raw, sat, 8);
+          }
+          return decode_inav(raw, sat, 8);
+        case SYS_CMP:
+          if (U1(p + 2) == 6) {
+            // Signal B1C, B-CNAV1.
+            trace(3, "ubx rxmsfrbx BDS B-CNAV1 unsupported: sys=%d prn=%3d sigid=%d\n", U1(p), U1(p + 1), U1(p + 2));
+            return 0;
+          }
+          if (U1(p + 2) == 8) {
+            // Signal B2a, B-CNAV2.
+            trace(3, "ubx rxmsfrbx BDS B-CNAV2 unsupported: sys=%d prn=%3d sigid=%d\n", U1(p), U1(p + 1), U1(p + 2));
+            return 0;
+          }
+          return decode_cnav(raw, sat, 8);
         case SYS_GLO: return decode_gnav(raw,sat,8,U1(p+3));
-        case SYS_SBS: return decode_snav(raw,sat,8);
+        case SYS_SBS: return decode_snav(raw,prn,8);
     }
     return 0;
 }
-/* decode ubx-trk-sfrbx: subframe buffer extension ---------------------------*/
+/* decode UBX-TRK-SFRBX: subframe buffer extension (unofficial) --------------*/
 static int decode_trksfrbx(raw_t *raw)
 {
+    uint8_t *p=raw->buff+6;
     int prn,sat,sys;
-    unsigned char *p=raw->buff+6;
-    
-    trace(4,"decode_trksfrbx: len=%d\n",raw->len);
     
     if (raw->outtype) {
         sprintf(raw->msgtype,"UBX TRK-SFRBX (%4d): sys=%d prn=%3d",raw->len,
@@ -1165,10 +1266,47 @@ static int decode_trksfrbx(raw_t *raw)
     switch (sys) {
         case SYS_GPS: return decode_nav (raw,sat,13);
         case SYS_QZS: return decode_nav (raw,sat,13);
-        case SYS_GAL: return decode_enav(raw,sat,13);
+        case SYS_GAL: return decode_inav(raw,sat,13);
         case SYS_CMP: return decode_cnav(raw,sat,13);
         case SYS_GLO: return decode_gnav(raw,sat,13,U1(p+4));
         case SYS_SBS: return decode_snav(raw,sat,13);
+    }
+    return 0;
+}
+/* decode UBX-RXM-SFRB: subframe buffer (GPS/SBAS) ---------------------------*/
+static int decode_rxmsfrb(raw_t *raw)
+{
+    uint32_t words[10];
+    uint8_t *p=raw->buff+6,buff[30];
+    int i,sys,prn,sat,id;
+    
+    if (raw->outtype) {
+        sprintf(raw->msgtype,"UBX RXM-SFRB  (%4d): prn=%2d",raw->len,U1(p+1));
+    }
+    if (raw->len<42) {
+        trace(2,"ubx rxmsfrb length error: len=%d\n",raw->len);
+        return -1;
+    }
+    prn=U1(p+1);
+    sys=(prn>=MINPRNSBS)?SYS_SBS:SYS_GPS;
+    
+    if (!(sat=satno(sys,prn))) {
+        trace(2,"ubx rxmsfrb satellite error: prn=%d\n",prn);
+        return -1;
+    }
+    if (sys==SYS_GPS) {
+        for (i=0,p+=2;i<10;i++,p+=4) setbitu(buff,24*i,24,U4(p));
+        id=getbitu(buff,43,3);
+        if (id>=1&&id<=5) {
+            memcpy(raw->subfrm[sat-1]+(id-1)*30,buff,30);
+            if      (id==3) return decode_eph   (raw,sat);
+            else if (id==4) return decode_ionutc(raw,sat);
+        }
+    }
+    else {
+        for (i=0,p+=2;i<10;i++,p+=4) words[i]=U4(p);
+        if (!sbsdecodemsg(raw->time,prn,words,&raw->sbsmsg)) return 0;
+        return 3;
     }
     return 0;
 }
@@ -1208,6 +1346,8 @@ static int decode_timtm2(raw_t *raw)
     if (newFallingEdge)
     {
         eventime = gpst2time(wnF,towMsF*1E-3+towSubMsF*1E-9);
+        if (timeBase==2) /* if timeBase is UTC, convert to GPS */
+            eventime = utc2gpst(eventime);
         raw->obs.flag = 5; /* Event flag */
         raw->obs.data[0].eventime = eventime;
         raw->obs.rcvcount = count;
@@ -1248,13 +1388,13 @@ static int decode_ubx(raw_t *raw)
         case ID_TIMTM2  : return decode_timtm2  (raw);
     }
     if (raw->outtype) {
-        sprintf(raw->msgtype,"UBX 0x%02X 0x%02X (%4d)",type>>8,type&0xF,
+        sprintf(raw->msgtype,"UBX 0x%02X 0x%02X (%4d)",type>>8,type&0xFF,
                 raw->len);
     }
     return 0;
 }
 /* sync code -----------------------------------------------------------------*/
-static int sync_ubx(unsigned char *buff, unsigned char data)
+static int sync_ubx(uint8_t *buff, uint8_t data)
 {
     buff[0]=buff[1]; buff[1]=data;
     return buff[0]==UBXSYNC1&&buff[1]==UBXSYNC2;
@@ -1262,7 +1402,7 @@ static int sync_ubx(unsigned char *buff, unsigned char data)
 /* input ublox raw message from stream -----------------------------------------
 * fetch next ublox raw data and input a message from stream
 * args   : raw_t *raw   IO     receiver raw data control struct
-*          unsigned char data I stream data (1 byte)
+*          uint8_t data     I   stream data (1 byte)
 * return : status (-1: error message, 0: no message, 1: input observation data,
 *                  2: input ephemeris, 3: input sbas message,
 *                  9: input ion/utc parameter)
@@ -1274,8 +1414,12 @@ static int sync_ubx(unsigned char *buff, unsigned char data)
 *          -INVCP     : invert polarity of carrier-phase
 *          -TADJ=tint : adjust time tags to multiples of tint (sec)
 *          -STD_SLIP=std: slip by std-dev of carrier phase under std
-*          -MAX_CP_STD=std: max std-dev of carrier phase
-*          -GALFNAV   : input only F/NAV for galileo ephemeris
+*          -MAX_STD_CP=std: max std-dev of carrier phase
+*          -MULTICODE :  preserve multiple signal codes for single freq
+*          -RCVSTDS :  save receiver stdevs to unused rinex fields
+*          -GALINAV : select I/NAV for Galileo ephemeris (default: all)
+*          -GALFNAV : select F/NAV for Galileo ephemeris (default: all)
+*
 *
 *          The supported messages are as follows.
 *
@@ -1289,7 +1433,7 @@ static int sync_ubx(unsigned char *buff, unsigned char data)
 *          documented and not supported by u-blox.
 *          Users can use these messages by their own risk.
 *-----------------------------------------------------------------------------*/
-extern int input_ubx(raw_t *raw, unsigned char data)
+extern int input_ubx(raw_t *raw, uint8_t data)
 {
     trace(5,"input_ubx: data=%02x\n",data);
     
@@ -1330,7 +1474,7 @@ extern int input_ubxf(raw_t *raw, FILE *fp)
     if (raw->nbyte==0) {
         for (i=0;;i++) {
             if ((data=fgetc(fp))==EOF) return -2;
-            if (sync_ubx(raw->buff,(unsigned char)data)) break;
+            if (sync_ubx(raw->buff,(uint8_t)data)) break;
             if (i>=4096) return 0;
         }
     }
@@ -1347,6 +1491,13 @@ extern int input_ubxf(raw_t *raw, FILE *fp)
     
     /* decode ubx raw message */
     return decode_ubx(raw);
+}
+/* convert string to integer -------------------------------------------------*/
+static int stoi(const char *s)
+{
+    uint32_t n;
+    if (sscanf(s,"0x%X",&n)==1) return (int)n; /* hex (0xXXXX) */
+    return atoi(s);
 }
 /* generate ublox binary message -----------------------------------------------
 * generate ublox binary message from message string
@@ -1385,26 +1536,30 @@ extern int input_ubxf(raw_t *raw, FILE *fp)
 *            "CFG-TMODE3 ..."
 *            "CFG-TPS   ..."
 *            "CFG-TXSLOT ..."
-*            "CFG-VALSET version layer transaction rsv1 key val"
-*          unsigned char *buff O binary message
+*            "CFG-VALDEL ver layer res0 res1 key [key ...]"
+*            "CFG-VALGET ver layer pos key [key ...]"
+*            "CFG-VALSET ver layer res0 res1 key value [key value ...]"
+*          uint8_t *buff O binary message
 * return : length of binary message (0: error)
-* note   : see reference [1][3] for details.
+* note   : see reference [1][3][5] for details.
 *          the following messages are not supported:
 *             CFG-DOSC,CFG-ESRC
 *-----------------------------------------------------------------------------*/
-extern int gen_ubx(const char *msg, unsigned char *buff)
+extern int gen_ubx(const char *msg, uint8_t *buff)
 {
     const char *cmd[]={
         "PRT","USB","MSG","NMEA","RATE","CFG","TP","NAV2","DAT","INF",
         "RST","RXM","ANT","FXN","SBAS","LIC","TM","TM2","TMODE","EKF",
         "GNSS","ITFM","LOGFILTER","NAV5","NAVX5","ODO","PM2","PWR","RINV","SMGR",
-        "TMODE2","TMODE3","TPS","TXSLOT","VALSET",""
+        "TMODE2","TMODE3","TPS","TXSLOT",
+        "VALDEL","VALGET","VALSET",""
     };
-    const unsigned char id[]={
+    const uint8_t id[]={
         0x00,0x1B,0x01,0x17,0x08,0x09,0x07,0x1A,0x06,0x02,
         0x04,0x11,0x13,0x0E,0x16,0x80,0x10,0x19,0x1D,0x12,
         0x3E,0x39,0x47,0x24,0x23,0x1E,0x3B,0x57,0x34,0x62,
-        0x36,0x71,0x31,0x53,0x8A
+        0x36,0x71,0x31,0x53,
+        0x8c,0x8b,0x8a
     };
     const int prm[][32]={
         {FU1,FU1,FU2,FU4,FU4,FU2,FU2,FU2,FU2},    /* PRT */
@@ -1444,9 +1599,11 @@ extern int gen_ubx(const char *msg, unsigned char *buff)
         {FU1,FU1,FU2,FI4,FI4,FI4,FU4,FU4,FU4},    /* TMODE3 */
         {FU1,FU1,FU1,FU1,FI2,FI2,FU4,FU4,FU4,FU4,FI4,FU4}, /* TPS */
         {FU1,FU1,FU1,FU1,FU4,FU4,FU4,FU4,FU4},     /* TXSLOT */
-        {FU1,FU1,FU1,FU1}                          /* VALSET */ /* Skip configuration for now */
+        {FU1,FU1,FU1,FU1},                        /* VALDEL */
+        {FU1,FU1,FU2},                            /* VALGET */
+        {FU1,FU1,FU1,FU1}                         /* VALSET */
     };
-    unsigned char *q=buff;
+    uint8_t *q=buff;
     char mbuff[1024],*args[32],*p;
     int i,j,n,narg=0;
     bool isvalset = false;
@@ -1454,7 +1611,8 @@ extern int gen_ubx(const char *msg, unsigned char *buff)
     trace(4,"gen_ubxf: msg=%s\n",msg);
     
     strcpy(mbuff,msg);
-    for (p=strtok(mbuff," ");p&&narg<32;p=strtok(NULL," ")) {
+    char *r;
+    for (p=strtok_r(mbuff," ",&r);p&&narg<32;p=strtok_r(NULL," ",&r)) {
         args[narg++]=p;
     }
     if (narg<1||strncmp(args[0],"CFG-",4)) return 0;
@@ -1471,7 +1629,7 @@ extern int gen_ubx(const char *msg, unsigned char *buff)
     q+=2;
 
 
-    if (i == 34) isvalset = true;
+    if (i == 36) isvalset = true;
 
     /* VALSET sanity check */
     if (isvalset) {
@@ -1480,17 +1638,16 @@ extern int gen_ubx(const char *msg, unsigned char *buff)
     }
     for (j=1;prm[i][j-1]||j<narg;j++) {
         switch (prm[i][j-1]) {
-            case FU1 : setU1(q,j<narg?(unsigned char )atoi(args[j]):0); q+=1; break;
-            case FU2 : setU2(q,j<narg?(unsigned short)atoi(args[j]):0); q+=2; break;
-            case FU4 : setU4(q,j<narg?(unsigned long )atoi(args[j]):0); q+=4; break;
-            /* case FU8 : setU8(q,j<narg?(unsigned long long)atoi(args[j]):0); q+=8; break; */
-            case FI1 : setI1(q,j<narg?(signed char   )atoi(args[j]):0); q+=1; break;
-            case FI2 : setI2(q,j<narg?(signed short  )atoi(args[j]):0); q+=2; break;
-            case FI4 : setI4(q,j<narg?(signed long   )atoi(args[j]):0); q+=4; break;
+            case FU1 : setU1(q,j<narg?(uint8_t )stoi(args[j]):0); q+=1; break;
+            case FU2 : setU2(q,j<narg?(uint16_t)stoi(args[j]):0); q+=2; break;
+            case FU4 : setU4(q,j<narg?(uint32_t)stoi(args[j]):0); q+=4; break;
+            case FI1 : setI1(q,j<narg?(int8_t  )stoi(args[j]):0); q+=1; break;
+            case FI2 : setI2(q,j<narg?(int16_t )stoi(args[j]):0); q+=2; break;
+            case FI4 : setI4(q,j<narg?(int32_t )stoi(args[j]):0); q+=4; break;
             case FR4 : setR4(q,j<narg?(float         )atof(args[j]):0); q+=4; break;
             case FR8 : setR8(q,j<narg?(double)atof(args[j]):0); q+=8; break;
             case FS32: sprintf((char *)q,"%-32.32s",j<narg?args[j]:""); q+=32; break;
-            default  : setU1(q,j<narg?(unsigned char )atoi(args[j]):0); q+=1; break;
+            default  : setU1(q,j<narg?(uint8_t )stoi(args[j]):0); q+=1; break;
         }
     }
     
@@ -1707,7 +1864,7 @@ extern int gen_ubx(const char *msg, unsigned char *buff)
         if (!*vcmd[k]) return 0;
 
         setU4(q,(unsigned long) vid[k]);
-	    q+=4;
+        q+=4;
 
         /* Set value */
         switch (vprm[k]) {

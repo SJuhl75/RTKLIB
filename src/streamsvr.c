@@ -1,7 +1,7 @@
 /*------------------------------------------------------------------------------
 * streamsvr.c : stream server functions
 *
-*          Copyright (C) 2010-2018 by T.TAKASU, All rights reserved.
+*          Copyright (C) 2010-2020 by T.TAKASU, All rights reserved.
 *
 * options : -DWIN32    use WIN32 API
 *
@@ -25,7 +25,14 @@
 *           2017/04/11 1.13 fix bug on search of next satellite in nextsat()
 *           2018/11/05 1.14 update message type of beidou ephemeirs
 *                           support multiple msm messages if nsat x nsig > 64
+*           2020/11/30 1.15 support RTCM MT1131-1137,1041 (NavIC/IRNSS)
+*                           add log paths in API strsvrstart()
+*                           add log status in API strsvrstat()
+*                           support multiple ephemeris sets (e.g. I/NAV-F/NAV)
+*                           delete API strsvrsetsrctbl()
+*                           use integer types in stdint.h
 *-----------------------------------------------------------------------------*/
+#define _POSIX_C_SOURCE 199506
 #include "rtklib.h"
 
 /* test observation data message ---------------------------------------------*/
@@ -34,18 +41,19 @@ static int is_obsmsg(int msg)
     return (1001<=msg&&msg<=1004)||(1009<=msg&&msg<=1012)||
            (1071<=msg&&msg<=1077)||(1081<=msg&&msg<=1087)||
            (1091<=msg&&msg<=1097)||(1101<=msg&&msg<=1107)||
-           (1111<=msg&&msg<=1117)||(1121<=msg&&msg<=1127);
+           (1111<=msg&&msg<=1117)||(1121<=msg&&msg<=1127)||
+           (1131<=msg&&msg<=1137);
 }
-/* test navigataion data message ---------------------------------------------*/
+/* test navigation data message ----------------------------------------------*/
 static int is_navmsg(int msg)
 {
     return msg==1019||msg==1020||msg==1044||msg==1045||msg==1046||
-           msg==1042||msg==63;
+           msg==1042||msg==63  ||msg==1041;
 }
 /* test station info message -------------------------------------------------*/
 static int is_stamsg(int msg)
 {
-    return msg==1005||msg==1006||msg==1007||msg==1008||msg==1033;
+    return msg==1005||msg==1006||msg==1007||msg==1008||msg==1033||msg==1230;
 }
 /* test time interval --------------------------------------------------------*/
 static int is_tint(gtime_t time, double tint)
@@ -75,7 +83,8 @@ extern strconv_t *strconvnew(int itype, int otype, const char *msgs, int staid,
     
     conv->nmsg=0;
     strcpy(buff,msgs);
-    for (p=strtok(buff,",");p;p=strtok(NULL,",")) {
+    char *q;
+    for (p=strtok_r(buff,",",&q);p;p=strtok_r(NULL,",",&q)) {
        tint=0.0;
        if (sscanf(p,"%d(%lf)",&msg,&tint)<1) continue;
        conv->msgs[conv->nmsg]=msg;
@@ -122,7 +131,7 @@ extern void strconvfree(strconv_t *conv)
 /* copy received data from receiver raw to rtcm ------------------------------*/
 static void raw2rtcm(rtcm_t *out, const raw_t *raw, int ret)
 {
-    int i,sat,prn;
+    int i,sat,set,sys,prn;
     
     out->time=raw->time;
     
@@ -130,35 +139,52 @@ static void raw2rtcm(rtcm_t *out, const raw_t *raw, int ret)
         for (i=0;i<raw->obs.n;i++) {
             out->time=raw->obs.data[i].time;
             out->obs.data[i]=raw->obs.data[i];
+            
+            sys=satsys(raw->obs.data[i].sat,&prn);
+            if (sys==SYS_GLO&&raw->nav.glo_fcn[prn-1]) {
+                out->nav.glo_fcn[prn-1]=raw->nav.glo_fcn[prn-1];
+            }
         }
         out->obs.n=raw->obs.n;
     }
     else if (ret==2) {
         sat=raw->ephsat;
-        switch (satsys(sat,&prn)) {
-            case SYS_GLO: out->nav.geph[prn-1]=raw->nav.geph[prn-1]; break;
-            case SYS_GPS:
-            case SYS_GAL:
-            case SYS_QZS:
-            case SYS_CMP: out->nav.eph [sat-1]=raw->nav.eph [sat-1]; break;
+        set=raw->ephset;
+        sys=satsys(sat,&prn);
+        if (sys==SYS_GLO) {
+            out->nav.geph[prn-1]=raw->nav.geph[prn-1];
+            out->ephsat=sat;
+            out->ephset=set;
         }
-        out->ephsat=sat;
+        else if (sys==SYS_GPS||sys==SYS_GAL||sys==SYS_QZS||sys==SYS_CMP||
+                 sys==SYS_IRN) {
+            out->nav.eph[sat-1+MAXSAT*set]=raw->nav.eph[sat-1+MAXSAT*set];
+            out->ephsat=sat;
+            out->ephset=set;
+        }
+    }
+    else if (ret==5) {
+        out->sta=raw->sta;
     }
     else if (ret==9) {
-        matcpy(out->nav.utc_gps,raw->nav.utc_gps,4,1);
-        matcpy(out->nav.utc_glo,raw->nav.utc_glo,4,1);
-        matcpy(out->nav.utc_gal,raw->nav.utc_gal,4,1);
-        matcpy(out->nav.utc_qzs,raw->nav.utc_qzs,4,1);
+        matcpy(out->nav.utc_gps,raw->nav.utc_gps,8,1);
+        matcpy(out->nav.utc_glo,raw->nav.utc_glo,8,1);
+        matcpy(out->nav.utc_gal,raw->nav.utc_gal,8,1);
+        matcpy(out->nav.utc_qzs,raw->nav.utc_qzs,8,1);
+        matcpy(out->nav.utc_cmp,raw->nav.utc_cmp,8,1);
+        matcpy(out->nav.utc_irn,raw->nav.utc_irn,9,1);
+        matcpy(out->nav.utc_sbs,raw->nav.utc_sbs,4,1);
         matcpy(out->nav.ion_gps,raw->nav.ion_gps,8,1);
         matcpy(out->nav.ion_gal,raw->nav.ion_gal,4,1);
         matcpy(out->nav.ion_qzs,raw->nav.ion_qzs,8,1);
-        out->nav.leaps=raw->nav.leaps;
+        matcpy(out->nav.ion_cmp,raw->nav.ion_cmp,8,1);
+        matcpy(out->nav.ion_irn,raw->nav.ion_irn,8,1);
     }
 }
 /* copy received data from receiver rtcm to rtcm -----------------------------*/
 static void rtcm2rtcm(rtcm_t *out, const rtcm_t *rtcm, int ret, int stasel)
 {
-    int i,sat,prn;
+    int i,sat,set,sys,prn;
     
     out->time=rtcm->time;
     
@@ -167,32 +193,32 @@ static void rtcm2rtcm(rtcm_t *out, const rtcm_t *rtcm, int ret, int stasel)
     if (ret==1) {
         for (i=0;i<rtcm->obs.n;i++) {
             out->obs.data[i]=rtcm->obs.data[i];
+            
+            sys=satsys(rtcm->obs.data[i].sat,&prn);
+            if (sys==SYS_GLO&&rtcm->nav.glo_fcn[prn-1]) {
+                out->nav.glo_fcn[prn-1]=rtcm->nav.glo_fcn[prn-1];
+            }
         }
         out->obs.n=rtcm->obs.n;
     }
     else if (ret==2) {
         sat=rtcm->ephsat;
-        switch (satsys(sat,&prn)) {
-            case SYS_GLO: out->nav.geph[prn-1]=rtcm->nav.geph[prn-1]; break;
-            case SYS_GPS:
-            case SYS_GAL:
-            case SYS_QZS:
-            case SYS_CMP: out->nav.eph [sat-1]=rtcm->nav.eph [sat-1]; break;
+        set=rtcm->ephset;
+        sys=satsys(sat,&prn);
+        if (sys==SYS_GLO) {
+            out->nav.geph[prn-1]=rtcm->nav.geph[prn-1];
+            out->ephsat=sat;
+            out->ephset=set;
         }
-        out->ephsat=sat;
+        else if (sys==SYS_GPS||sys==SYS_GAL||sys==SYS_QZS||sys==SYS_CMP||
+                 sys==SYS_IRN) {
+            out->nav.eph[sat-1+MAXSAT*set]=rtcm->nav.eph[sat-1+MAXSAT*set];
+            out->ephsat=sat;
+            out->ephset=set;
+        }
     }
     else if (ret==5) {
         if (!stasel) out->sta=rtcm->sta;
-    }
-    else if (ret==9) {
-        matcpy(out->nav.utc_gps,rtcm->nav.utc_gps,4,1);
-        matcpy(out->nav.utc_glo,rtcm->nav.utc_glo,4,1);
-        matcpy(out->nav.utc_gal,rtcm->nav.utc_gal,4,1);
-        matcpy(out->nav.utc_qzs,rtcm->nav.utc_qzs,4,1);
-        matcpy(out->nav.ion_gps,rtcm->nav.ion_gps,8,1);
-        matcpy(out->nav.ion_gal,rtcm->nav.ion_gal,4,1);
-        matcpy(out->nav.ion_qzs,rtcm->nav.ion_qzs,8,1);
-        out->nav.leaps=rtcm->nav.leaps;
     }
 }
 /* write rtcm3 msm to stream -------------------------------------------------*/
@@ -207,6 +233,7 @@ static void write_rtcm3_msm(stream_t *str, rtcm_t *out, int msg, int sync)
     else if (1101<=msg&&msg<=1107) sys=SYS_SBS;
     else if (1111<=msg&&msg<=1117) sys=SYS_QZS;
     else if (1121<=msg&&msg<=1127) sys=SYS_CMP;
+    else if (1131<=msg&&msg<=1137) sys=SYS_IRN;
     else return;
     
     data=out->obs.data;
@@ -222,12 +249,17 @@ static void write_rtcm3_msm(stream_t *str, rtcm_t *out, int msg, int sync)
             nsig++;
         }
     }
-    if (nsig<=0||nsig>64) return;
+    if (nsig>64) return;
     
     /* pack data to multiple messages if nsat x nsig > 64 */
-    ns=64/nsig;         /* max number of sats in a message */
-    nmsg=(nsat-1)/ns+1; /* number of messages */
-    
+    if (nsig>0) {
+        ns=64/nsig;         /* max number of sats in a message */
+        nmsg=(nsat-1)/ns+1; /* number of messages */
+    }
+    else {
+        ns=0;
+        nmsg=1;
+    }
     out->obs.data=buff;
     
     for (i=j=0;i<nmsg;i++) {
@@ -237,7 +269,7 @@ static void write_rtcm3_msm(stream_t *str, rtcm_t *out, int msg, int sync)
         }
         out->obs.n=n;
         
-        if (gen_rtcm3(out,msg,i<nmsg-1?1:sync)) {
+        if (gen_rtcm3(out,msg,0,i<nmsg-1?1:sync)) {
             strwrite(str,out->buff,out->nbyte);
         }
     }
@@ -266,7 +298,7 @@ static void write_obs(gtime_t time, stream_t *str, strconv_t *conv)
         }
         else if (conv->otype==STRFMT_RTCM3) {
             if (conv->msgs[i]<=1012) {
-            if (!gen_rtcm3(&conv->out,conv->msgs[i],i!=j)) continue;
+                if (!gen_rtcm3(&conv->out,conv->msgs[i],0,i!=j)) continue;
                 strwrite(str,conv->out.buff,conv->out.nbyte);
             }
             else { /* write rtcm3 msm to stream */
@@ -278,6 +310,7 @@ static void write_obs(gtime_t time, stream_t *str, strconv_t *conv)
 /* write nav data messages ---------------------------------------------------*/
 static void write_nav(gtime_t time, stream_t *str, strconv_t *conv)
 {
+    (void)time;
     int i;
     
     for (i=0;i<conv->nmsg;i++) {
@@ -288,7 +321,7 @@ static void write_nav(gtime_t time, stream_t *str, strconv_t *conv)
             if (!gen_rtcm2(&conv->out,conv->msgs[i],0)) continue;
         }
         else if (conv->otype==STRFMT_RTCM3) {
-            if (!gen_rtcm3(&conv->out,conv->msgs[i],0)) continue;
+            if (!gen_rtcm3(&conv->out,conv->msgs[i],0,0)) continue;
         }
         else continue;
         
@@ -299,16 +332,17 @@ static void write_nav(gtime_t time, stream_t *str, strconv_t *conv)
 /* next ephemeris satellite --------------------------------------------------*/
 static int nextsat(nav_t *nav, int sat, int msg)
 {
-    int sys,p,p0,p1,p2;
+    int sys,set,p,p0,p1,p2;
     
     switch (msg) {
-        case 1019: sys=SYS_GPS; p1=MINPRNGPS; p2=MAXPRNGPS; break;
-        case 1020: sys=SYS_GLO; p1=MINPRNGLO; p2=MAXPRNGLO; break;
-        case 1044: sys=SYS_QZS; p1=MINPRNQZS; p2=MAXPRNQZS; break;
-        case 1045:
-        case 1046: sys=SYS_GAL; p1=MINPRNGAL; p2=MAXPRNGAL; break;
+        case 1019: sys=SYS_GPS; set=0; p1=MINPRNGPS; p2=MAXPRNGPS; break;
+        case 1020: sys=SYS_GLO; set=0; p1=MINPRNGLO; p2=MAXPRNGLO; break;
+        case 1044: sys=SYS_QZS; set=0; p1=MINPRNQZS; p2=MAXPRNQZS; break;
+        case 1045: sys=SYS_GAL; set=1; p1=MINPRNGAL; p2=MAXPRNGAL; break;
+        case 1046: sys=SYS_GAL; set=0; p1=MINPRNGAL; p2=MAXPRNGAL; break;
         case   63:
-        case 1042: sys=SYS_CMP; p1=MINPRNCMP; p2=MAXPRNCMP; break;
+        case 1042: sys=SYS_CMP; set=0; p1=MINPRNCMP; p2=MAXPRNCMP; break;
+        case 1041: sys=SYS_IRN; set=0; p1=MINPRNIRN; p2=MAXPRNIRN; break;
         default: return 0;
     }
     if (satsys(sat,&p0)!=sys) return satno(sys,p1);
@@ -322,7 +356,7 @@ static int nextsat(nav_t *nav, int sat, int msg)
         }
         else {
             sat=satno(sys,p);
-            if (nav->eph[sat-1].sat==sat) return sat;
+            if (nav->eph[sat-1+MAXSAT*set].sat==sat) return sat;
         }
     }
     return 0;
@@ -330,7 +364,7 @@ static int nextsat(nav_t *nav, int sat, int msg)
 /* write cyclic nav data messages --------------------------------------------*/
 static void write_nav_cycle(stream_t *str, strconv_t *conv)
 {
-    unsigned int tick=tickget();
+    uint32_t tick=tickget();
     int i,sat,tint;
     
     for (i=0;i<conv->nmsg;i++) {
@@ -352,7 +386,7 @@ static void write_nav_cycle(stream_t *str, strconv_t *conv)
             if (!gen_rtcm2(&conv->out,conv->msgs[i],0)) continue;
         }
         else if (conv->otype==STRFMT_RTCM3) {
-            if (!gen_rtcm3(&conv->out,conv->msgs[i],0)) continue;
+            if (!gen_rtcm3(&conv->out,conv->msgs[i],0,0)) continue;
         }
         else continue;
         
@@ -363,7 +397,7 @@ static void write_nav_cycle(stream_t *str, strconv_t *conv)
 /* write cyclic station info messages ----------------------------------------*/
 static void write_sta_cycle(stream_t *str, strconv_t *conv)
 {
-    unsigned int tick=tickget();
+    uint32_t tick=tickget();
     int i,tint;
     
     for (i=0;i<conv->nmsg;i++) {
@@ -379,7 +413,7 @@ static void write_sta_cycle(stream_t *str, strconv_t *conv)
             if (!gen_rtcm2(&conv->out,conv->msgs[i],0)) continue;
         }
         else if (conv->otype==STRFMT_RTCM3) {
-            if (!gen_rtcm3(&conv->out,conv->msgs[i],0)) continue;
+            if (!gen_rtcm3(&conv->out,conv->msgs[i],0,0)) continue;
         }
         else continue;
         
@@ -388,7 +422,7 @@ static void write_sta_cycle(stream_t *str, strconv_t *conv)
     }
 }
 /* convert stearm ------------------------------------------------------------*/
-static void strconv(stream_t *str, strconv_t *conv, unsigned char *buff, int n)
+static void strconv(stream_t *str, strconv_t *conv, uint8_t *buff, int n)
 {
     int i,ret;
     
@@ -433,8 +467,13 @@ static void periodic_cmd(int cycle, const char *cmd, stream_t *stream)
         period=0;
         if ((r=strrchr(msg,'#'))) {
             sscanf(r,"# %d",&period);
-            *r='\0';
-            while (*--r==' ') *r='\0'; /* delete tail spaces */
+            size_t end=r-msg;
+            msg[end]='\0';
+            /* Delete tailing spaces */
+            while (end>0) {
+              if (msg[end-1]!=' ') break;
+              msg[--end]='\0';
+            }
         }
         if (period<=0) period=1000;
         if (*msg&&cycle%period==0) {
@@ -452,9 +491,8 @@ static void *strsvrthread(void *arg)
 {
     strsvr_t *svr=(strsvr_t *)arg;
     sol_t sol_nmea={{0}};
-    unsigned int tick,tick_nmea;
-    unsigned char buff[1024];
-    char sel[256];
+    uint32_t tick,tick_nmea;
+    uint8_t buff[1024];
     int i,n,cyc;
     
     tracet(3,"strsvrthread:\n");
@@ -468,15 +506,8 @@ static void *strsvrthread(void *arg)
         /* read data from input stream */
         while ((n=strread(svr->stream,svr->buff,svr->buffsize))>0&&svr->state) {
             
-            /* get stream selection */
-            strgetsel(svr->stream,sel);
-            
             /* write data to output streams */
             for (i=1;i<svr->nstr;i++) {
-                
-                /* set stream selection */
-                strsetsel(svr->stream+i,sel);
-                
                 if (svr->conv[i-1]) {
                     strconv(svr->stream+i,svr->conv[i-1],svr->buff,n);
                 }
@@ -484,11 +515,14 @@ static void *strsvrthread(void *arg)
                     strwrite(svr->stream+i,svr->buff,n);
                 }
             }
-            lock(&svr->lock);
+            /* write data to log stream */
+            strwrite(svr->strlog,svr->buff,n);
+            
+            rtklib_lock(&svr->lock);
             for (i=0;i<n&&svr->npb<svr->buffsize;i++) {
                 svr->pbuf[svr->npb++]=svr->buff[i];
             }
-            unlock(&svr->lock);
+            rtklib_unlock(&svr->lock);
         }
         for (i=1;i<svr->nstr;i++) {
             
@@ -499,6 +533,8 @@ static void *strsvrthread(void *arg)
                 if (i==svr->relayback) {
                     strwrite(svr->stream,buff,n);
                 }
+                /* write data to log stream */
+                strwrite(svr->strlog+i,buff,n);
             }
         }
         /* write periodic command to input stream */
@@ -508,6 +544,7 @@ static void *strsvrthread(void *arg)
         /* write nmea messages to input stream */
         if (svr->nmeacycle>0&&(int)(tick-tick_nmea)>=svr->nmeacycle) {
             sol_nmea.stat=SOLQ_SINGLE;
+            sol_nmea.ns=10; /* Some servers don't like when ns = 0 */
             sol_nmea.time=utc2gpst(timeget());
             matcpy(sol_nmea.rr,svr->nmeapos,3,1);
             strsendnmea(svr->stream,&sol_nmea);
@@ -516,6 +553,7 @@ static void *strsvrthread(void *arg)
         sleepms(svr->cycle-(int)(tickget()-tick));
     }
     for (i=0;i<svr->nstr;i++) strclose(svr->stream+i);
+    for (i=0;i<svr->nstr;i++) strclose(svr->strlog+i);
     svr->npb=0;
     free(svr->buff); svr->buff=NULL;
     free(svr->pbuf); svr->pbuf=NULL;
@@ -545,10 +583,11 @@ extern void strsvrinit(strsvr_t *svr, int nout)
     svr->buff=svr->pbuf=NULL;
     svr->tick=0;
     for (i=0;i<nout+1&&i<16;i++) strinit(svr->stream+i);
+    for (i=0;i<nout+1&&i<16;i++) strinit(svr->strlog+i);
     svr->nstr=i;
     for (i=0;i<16;i++) svr->conv[i]=NULL;
     svr->thread=0;
-    initlock(&svr->lock);
+    rtklib_initlock(&svr->lock);
 }
 /* start stream server ---------------------------------------------------------
 * start stream server
@@ -567,33 +606,44 @@ extern void strsvrinit(strsvr_t *svr, int nout)
 *              strs[1]= output stream 1
 *              strs[2]= output stream 2
 *              strs[3]= output stream 3
+*              ...
 *          char   **paths   I   stream paths
 *              paths[0]= input stream
 *              paths[1]= output stream 1
 *              paths[2]= output stream 2
 *              paths[3]= output stream 3
-*          strcnv **conv    I   stream converter
+*              ...
+*          char   **logs    I   log paths
+*              logs[0]= input log path
+*              logs[1]= output stream 1 return log path
+*              logs[2]= output stream 2 retrun log path
+*              logs[3]= output stream 2 retrun log path
+*              ...
+*          strconv_t **conv I   stream converter
 *              conv[0]= output stream 1 converter
 *              conv[1]= output stream 2 converter
 *              conv[2]= output stream 3 converter
-*          char   **cmds    I   start commands (NULL: no cmd)
+*              ...
+*          char   **cmds    I   start/stop commands (NULL: no cmd)
 *              cmds[0]= input stream command
 *              cmds[1]= output stream 1 command
 *              cmds[2]= output stream 2 command
 *              cmds[3]= output stream 3 command
+*              ...
 *          char   **cmds_periodic I periodic commands (NULL: no cmd)
 *              cmds[0]= input stream command
 *              cmds[1]= output stream 1 command
 *              cmds[2]= output stream 2 command
 *              cmds[3]= output stream 3 command
+*              ...
 *          double *nmeapos  I   nmea request position (ecef) (m) (NULL: no)
 * return : status (0:error,1:ok)
 *-----------------------------------------------------------------------------*/
-extern int strsvrstart(strsvr_t *svr, int *opts, int *strs, char **paths,
-                       strconv_t **conv, char **cmds, char **cmds_periodic,
-                       const double *nmeapos)
+extern int strsvrstart(strsvr_t *svr, int *opts, int *strs, const char **paths,
+                       const char **logs, strconv_t **conv, const char **cmds,
+                       const char **cmds_periodic, const double *nmeapos)
 {
-    int i,rw,stropt[5]={0};
+    int i,rw,stropt[8]={0};
     char file1[MAXSTRPATH],file2[MAXSTRPATH],*p;
     
     tracet(3,"strsvrstart:\n");
@@ -610,14 +660,15 @@ extern int strsvrstart(strsvr_t *svr, int *opts, int *strs, char **paths,
     svr->nmeacycle=0<opts[5]&&opts[5]<1000?1000:opts[5]; /* >=1s */
     svr->relayback=opts[7];
     for (i=0;i<3;i++) svr->nmeapos[i]=nmeapos?nmeapos[i]:0.0;
-    for (i=0;i<4;i++) {
+    for (i=0;i<svr->nstr;i++) {
         strcpy(svr->cmds_periodic[i],!cmds_periodic[i]?"":cmds_periodic[i]);
     }
     for (i=0;i<svr->nstr-1;i++) svr->conv[i]=conv[i];
     
-    if (!(svr->buff=(unsigned char *)malloc(svr->buffsize))||
-        !(svr->pbuf=(unsigned char *)malloc(svr->buffsize))) {
-        free(svr->buff); free(svr->pbuf);
+    if (!(svr->buff=(uint8_t *)malloc(svr->buffsize))||
+        !(svr->pbuf=(uint8_t *)malloc(svr->buffsize))) {
+        free(svr->buff);
+        svr->buff = svr->pbuf = NULL;
         return 0;
     }
     /* open streams */
@@ -626,8 +677,10 @@ extern int strsvrstart(strsvr_t *svr, int *opts, int *strs, char **paths,
         strcpy(file2,paths[i]); if ((p=strstr(file2,"::"))) *p='\0';
         
         if (i>0&&*file1&&!strcmp(file1,file2)) {
-            sprintf(svr->stream[i].msg,"output path error: %s",file2);
+            sprintf(svr->stream[i].msg,"output path error: %-512.512s",file2);
             for (i--;i>=0;i--) strclose(svr->stream+i);
+            free(svr->buff); free(svr->pbuf);
+            svr->buff = svr->pbuf = NULL;
             return 0;
         }
         if (strs[i]==STR_FILE) {
@@ -638,13 +691,20 @@ extern int strsvrstart(strsvr_t *svr, int *opts, int *strs, char **paths,
         }
         if (stropen(svr->stream+i,strs[i],rw,paths[i])) continue;
         for (i--;i>=0;i--) strclose(svr->stream+i);
+        free(svr->buff); free(svr->pbuf);
+        svr->buff = svr->pbuf = NULL;
         return 0;
     }
-    /* write start commands to input streams */
 
+        if (strs[i]==STR_NONE||strs[i]==STR_FILE||!logs[i]||!*logs[i]) continue;
+        stropen(svr->strlog+i,STR_FILE,STR_MODE_W,logs[i]);
+    /* open log streams */
+    /* write start commands to input streams */
+    /* write start commands to input/output streams */
     for (i=0;i<svr->nstr;i++) {
+    }    for (i=0;i<svr->nstr;i++) {
         if (!cmds[i]) continue;
-        strwrite(svr->stream+i,(unsigned char *)"",0); /* for connect */
+        strwrite(svr->stream+i,(uint8_t *)"",0); /* for connect */
         sleepms(100);
         strsendcmd(svr->stream+i,cmds[i]);
     }
@@ -658,21 +718,24 @@ extern int strsvrstart(strsvr_t *svr, int *opts, int *strs, char **paths,
 #endif
         for (i=0;i<svr->nstr;i++) strclose(svr->stream+i);
         svr->state=0;
+        free(svr->buff); free(svr->pbuf);
+        svr->buff = svr->pbuf = NULL;
         return 0;
     }
     return 1;
 }
 /* stop stream server ----------------------------------------------------------
-* start stream server
+* stop stream server
 * args   : strsvr_t *svr    IO  stream server struct
 *          char  **cmds     I   stop commands (NULL: no cmd)
 *              cmds[0]= input stream command
 *              cmds[1]= output stream 1 command
 *              cmds[2]= output stream 2 command
 *              cmds[3]= output stream 3 command
+*              ...
 * return : none
 *-----------------------------------------------------------------------------*/
-extern void strsvrstop(strsvr_t *svr, char **cmds)
+extern void strsvrstop(strsvr_t *svr, const char **cmds)
 {
     int i;
     
@@ -690,32 +753,18 @@ extern void strsvrstop(strsvr_t *svr, char **cmds)
     pthread_join(svr->thread,NULL);
 #endif
 }
-/* compatibility with old code */
-extern void strsvrstopold (strsvr_t *svr, char *cmd)
-{
-    tracet(3,"strsvrstop:\n");
-
-    if (cmd) strsendcmd(svr->stream,cmd);
-
-    svr->state=0;
-
-#ifdef WIN32
-    WaitForSingleObject(svr->thread,10000);
-    CloseHandle(svr->thread);
-#else
-    pthread_join(svr->thread,NULL);
-#endif
-}
 /* get stream server status ----------------------------------------------------
 * get status of stream server
 * args   : strsvr_t *svr    IO  stream sever struct
 *          int    *stat     O   stream status
+*          int    *log_stat O   log status
 *          int    *byte     O   bytes received/sent
 *          int    *bps      O   bitrate received/sent
 *          char   *msg      O   messages
 * return : none
 *-----------------------------------------------------------------------------*/
-extern void strsvrstat(strsvr_t *svr, int *stat, int *byte, int *bps, char *msg)
+extern void strsvrstat(strsvr_t *svr, int *stat, int *log_stat, int *byte,
+                       int *bps, char *msg)
 {
     char s[MAXSTRMSG]="",*p=msg;
     int i,bps_in;
@@ -725,29 +774,29 @@ extern void strsvrstat(strsvr_t *svr, int *stat, int *byte, int *bps, char *msg)
     for (i=0;i<svr->nstr;i++) {
         if (i==0) {
             strsum(svr->stream,byte,bps,NULL,NULL);
-            stat[i]=strstat(svr->stream,s);
         }
         else {
             strsum(svr->stream+i,NULL,&bps_in,byte+i,bps+i);
-            stat[i]=strstat(svr->stream+i,s);
         }
+        stat[i]=strstat(svr->stream+i,s);
         if (*s) p+=sprintf(p,"(%d) %s ",i,s);
+        log_stat[i]=strstat(svr->strlog+i,s);
     }
 }
 /* peek input/output stream ----------------------------------------------------
 * peek input/output stream of stream server
 * args   : strsvr_t *svr    IO  stream sever struct
-*          unsigend char *msg O stream buff
-*          int    nmax      I  buffer size (bytes)
+*          uint8_t *buff    O   stream buff
+*          int    nmax      I   buffer size (bytes)
 * return : stream size (bytes)
 *-----------------------------------------------------------------------------*/
-extern int strsvrpeek(strsvr_t *svr, unsigned char *buff, int nmax)
+extern int strsvrpeek(strsvr_t *svr, uint8_t *buff, int nmax)
 {
     int n;
     
     if (!svr->state) return 0;
     
-    lock(&svr->lock);
+    rtklib_lock(&svr->lock);
     n=svr->npb<nmax?svr->npb:nmax;
     if (n>0) {
         memcpy(buff,svr->pbuf,n);
@@ -756,20 +805,7 @@ extern int strsvrpeek(strsvr_t *svr, unsigned char *buff, int nmax)
         memmove(svr->pbuf,svr->pbuf+n,svr->npb-n);
     }
     svr->npb-=n;
-    unlock(&svr->lock);
+    rtklib_unlock(&svr->lock);
     return n;
 }
-/* set ntrip source table for stream server ------------------------------------
-* set ntrip source table for stream server
-* args   : strsvr_t *svr    IO  stream server struct
-*          char  *file      I   source table file
-* return : none
-*-----------------------------------------------------------------------------*/
-extern void strsvrsetsrctbl(strsvr_t *svr, const char *file)
-{
-    int i;
-    
-    for (i=0;i<svr->nstr;i++) {
-        strsetsrctbl(svr->stream+i,file);
-    }
-}
+

@@ -1,7 +1,7 @@
 /*------------------------------------------------------------------------------
 * options.c : options functions
 *
-*          Copyright (C) 2010-2015 by T.TAKASU, All rights reserved.
+*          Copyright (C) 2010-2020 by T.TAKASU, All rights reserved.
 *
 * version : $Revision:$ $Date:$
 * history : 2010/07/20  1.1  moved from postpos.c
@@ -24,14 +24,17 @@
 *           2016/06/10  1.9  add ant2-maxaveep,ant2-initrst
 *           2016/07/31  1.10 add out-outsingle,out-maxsolstd
 *           2017/06/14  1.11 add out-outvel
+*           2020/11/30  1.12 change options pos1-frequency, pos1-ionoopt,
+*                             pos1-tropopt, pos1-sateph, pos1-navsys,
+*                             pos2-gloarmode,
 *-----------------------------------------------------------------------------*/
+#define _POSIX_C_SOURCE 199506
 #include "rtklib.h"
 
 /* system options buffer -----------------------------------------------------*/
 static prcopt_t prcopt_;
 static solopt_t solopt_;
 static filopt_t filopt_;
-static int antpostype_[2];
 static double elmask_,elmaskar_,elmaskhold_;
 static double antpos_[2][3];
 static char exsats_[1024];
@@ -41,11 +44,11 @@ static char snrmask_[NFREQ][1024];
 #define SWTOPT  "0:off,1:on"
 #define MODOPT  "0:single,1:dgps,2:kinematic,3:static,4:static-start,5:movingbase,6:fixed,7:ppp-kine,8:ppp-static,9:ppp-fixed"
 #define FRQOPT  "1:l1,2:l1+l2,3:l1+l2+l5,4:l1+l2+l5+l6"
-#define TYPOPT  "0:forward,1:backward,2:combined"
-#define IONOPT  "0:off,1:brdc,2:sbas,3:dual-freq,4:est-stec,5:ionex-tec,6:qzs-brdc,7:qzs-lex,8:stec"
-#define TRPOPT  "0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad,5:ztd"
+#define TYPOPT  "0:forward,1:backward,2:combined,3:combined-nophasereset"
+#define IONOPT  "0:off,1:brdc,2:sbas,3:dual-freq,4:est-stec,5:ionex-tec,6:qzs-brdc,7:gal-brdc,9:ssr"
+#define TRPOPT  "0:off,1:saas,2:sbas,3:est-ztd,4:est-ztdgrad"
 #define EPHOPT  "0:brdc,1:precise,2:brdc+sbas,3:brdc+ssrapc,4:brdc+ssrcom"
-#define NAVOPT  "1:gps+2:sbas+4:glo+8:gal+16:qzs+32:comp"
+#define NAVOPT  "1:gps+2:sbas+4:glo+8:gal+16:qzs+32:bds+64:navic"
 #define GAROPT  "0:off,1:on,2:autocal,3:fix-and-hold"
 #define WEIGHTOPT "0:elevation,1:snr"
 #define SOLOPT  "0:llh,1:xyz,2:enu,3:nmea"
@@ -57,8 +60,8 @@ static char snrmask_[NFREQ][1024];
 #define STAOPT  "0:all,1:single"
 #define STSOPT  "0:off,1:state,2:residual"
 #define ARMOPT  "0:off,1:continuous,2:instantaneous,3:fix-and-hold"
-#define POSOPT  "0:llh,1:xyz,2:single,3:posfile,4:rinexhead,5:rtcm,6:raw"
-#define TIDEOPT "0:off,1:on,2:otl"
+#define POSOPT  "0:llh,1:xyz,2:single,3:posfile,4:rinexhead,5:rtcm"
+#define TIDEOPT "1:solid+2:otl+4:spole"
 #define PHWOPT  "0:off,1:on,2:precise"
 
 EXPORT opt_t sysopts[]={
@@ -71,8 +74,9 @@ EXPORT opt_t sysopts[]={
     {"pos1-snrmask_L1", 2,  (void *)snrmask_[0],         ""     },
     {"pos1-snrmask_L2", 2,  (void *)snrmask_[1],         ""     },
     {"pos1-snrmask_L5", 2,  (void *)snrmask_[2],         ""     },
+    {"pos1-snrmask_L6", 2,  (void *)snrmask_[3],         ""     },
     {"pos1-dynamics",   3,  (void *)&prcopt_.dynamics,   SWTOPT },
-    {"pos1-tidecorr",   3,  (void *)&prcopt_.tidecorr,   TIDEOPT},
+    {"pos1-tidecorr",   0,  (void *)&prcopt_.tidecorr,   TIDEOPT},
     {"pos1-ionoopt",    3,  (void *)&prcopt_.ionoopt,    IONOPT },
     {"pos1-tropopt",    3,  (void *)&prcopt_.tropopt,    TRPOPT },
     {"pos1-sateph",     3,  (void *)&prcopt_.sateph,     EPHOPT },
@@ -84,12 +88,14 @@ EXPORT opt_t sysopts[]={
     {"pos1-posopt6",    3,  (void *)&prcopt_.posopt[5],  SWTOPT },
     {"pos1-exclsats",   2,  (void *)exsats_,             "prn ..."},
     {"pos1-navsys",     0,  (void *)&prcopt_.navsys,     NAVOPT },
-    
+
     {"pos2-armode",     3,  (void *)&prcopt_.modear,     ARMOPT },
     {"pos2-gloarmode",  3,  (void *)&prcopt_.glomodear,  GAROPT },
     {"pos2-bdsarmode",  3,  (void *)&prcopt_.bdsmodear,  SWTOPT },
     {"pos2-arfilter",   3,  (void *)&prcopt_.arfilter,   SWTOPT },
     {"pos2-arthres",    1,  (void *)&prcopt_.thresar[0], ""     },
+    {"pos2-arthresmin", 1,  (void *)&prcopt_.thresar[5], ""     },
+    {"pos2-arthresmax", 1,  (void *)&prcopt_.thresar[6], ""     },
     {"pos2-arthres1",   1,  (void *)&prcopt_.thresar[1], ""     },
     {"pos2-arthres2",   1,  (void *)&prcopt_.thresar[2], ""     },
     {"pos2-arthres3",   1,  (void *)&prcopt_.thresar[3], ""     },
@@ -100,7 +106,6 @@ EXPORT opt_t sysopts[]={
     {"pos2-minfixsats", 0,  (void *)&prcopt_.minfixsats, ""     },
     {"pos2-minholdsats",0,  (void *)&prcopt_.minholdsats,""     },
     {"pos2-mindropsats",0,  (void *)&prcopt_.mindropsats,""     },
-    {"pos2-rcvstds",    3,  (void *)&prcopt_.rcvstds,    SWTOPT },
     {"pos2-arelmask",   1,  (void *)&elmaskar_,          "deg"  },
     {"pos2-arminfix",   0,  (void *)&prcopt_.minfix,     ""     },
     {"pos2-armaxiter",  0,  (void *)&prcopt_.armaxiter,  ""     },
@@ -109,12 +114,13 @@ EXPORT opt_t sysopts[]={
     {"pos2-maxage",     1,  (void *)&prcopt_.maxtdiff,   "s"    },
     {"pos2-syncsol",    3,  (void *)&prcopt_.syncsol,    SWTOPT },
     {"pos2-slipthres",  1,  (void *)&prcopt_.thresslip,  "m"    },
-    {"pos2-rejionno",   1,  (void *)&prcopt_.maxinno,    "m"    },
-    {"pos2-rejgdop",    1,  (void *)&prcopt_.maxgdop,    ""     },
+    {"pos2-dopthres",   1,  (void *)&prcopt_.thresdop,   "m"    },
+    {"pos2-rejionno",   1,  (void *)&prcopt_.maxinno[0], "m"    },
+    {"pos2-rejcode",    1,  (void *)&prcopt_.maxinno[1], "m"    },
     {"pos2-niter",      0,  (void *)&prcopt_.niter,      ""     },
     {"pos2-baselen",    1,  (void *)&prcopt_.baseline[0],"m"    },
     {"pos2-basesig",    1,  (void *)&prcopt_.baseline[1],"m"    },
-    
+
     {"out-solformat",   3,  (void *)&solopt_.posf,       SOLOPT },
     {"out-outhead",     3,  (void *)&solopt_.outhead,    SWTOPT },
     {"out-outopt",      3,  (void *)&solopt_.outopt,     SWTOPT },
@@ -123,7 +129,7 @@ EXPORT opt_t sysopts[]={
     {"out-timeform",    3,  (void *)&solopt_.timef,      TFTOPT },
     {"out-timendec",    0,  (void *)&solopt_.timeu,      ""     },
     {"out-degform",     3,  (void *)&solopt_.degf,       DFTOPT },
-    {"out-fieldsep",    2,  (void *) solopt_.sep,        ""     },
+    {"out-fieldsep",    2,  (void *)&solopt_.sep,        ""     },
     {"out-outsingle",   3,  (void *)&prcopt_.outsingle,  SWTOPT },
     {"out-maxsolstd",   1,  (void *)&solopt_.maxsolstd,  "m"    },
     {"out-height",      3,  (void *)&solopt_.height,     HGTOPT },
@@ -132,16 +138,17 @@ EXPORT opt_t sysopts[]={
     {"out-nmeaintv1",   1,  (void *)&solopt_.nmeaintv[0],"s"    },
     {"out-nmeaintv2",   1,  (void *)&solopt_.nmeaintv[1],"s"    },
     {"out-outstat",     3,  (void *)&solopt_.sstat,      STSOPT },
-    
-    {"stats-weightmode",3,  (void *)&prcopt_.weightmode, WEIGHTOPT},
     {"stats-eratio1",   1,  (void *)&prcopt_.eratio[0],  ""     },
     {"stats-eratio2",   1,  (void *)&prcopt_.eratio[1],  ""     },
     {"stats-eratio5",   1,  (void *)&prcopt_.eratio[2],  ""     },
+    {"stats-eratio6",   1,  (void *)&prcopt_.eratio[3],  ""     },
     {"stats-errphase",  1,  (void *)&prcopt_.err[1],     "m"    },
     {"stats-errphaseel",1,  (void *)&prcopt_.err[2],     "m"    },
     {"stats-errphasebl",1,  (void *)&prcopt_.err[3],     "m/10km"},
     {"stats-errdoppler",1,  (void *)&prcopt_.err[4],     "Hz"   },
     {"stats-snrmax",    1,  (void *)&prcopt_.err[5],     "dB.Hz"},
+    {"stats-errsnr",    1,  (void *)&prcopt_.err[6],     "m"    },
+    {"stats-errrcv",    1,  (void *)&prcopt_.err[7],     " "    },
     {"stats-stdbias",   1,  (void *)&prcopt_.std[0],     "m"    },
     {"stats-stdiono",   1,  (void *)&prcopt_.std[1],     "m"    },
     {"stats-stdtrop",   1,  (void *)&prcopt_.std[2],     "m"    },
@@ -152,8 +159,8 @@ EXPORT opt_t sysopts[]={
     {"stats-prntrop",   1,  (void *)&prcopt_.prn[2],     "m"    },
     {"stats-prnpos",    1,  (void *)&prcopt_.prn[5],     "m"    },
     {"stats-clkstab",   1,  (void *)&prcopt_.sclkstab,   "s/s"  },
-    
-    {"ant1-postype",    3,  (void *)&antpostype_[0],     POSOPT },
+
+    {"ant1-postype",    3,  (void *)&prcopt_.rovpos,     POSOPT },
     {"ant1-pos1",       1,  (void *)&antpos_[0][0],      "deg|m"},
     {"ant1-pos2",       1,  (void *)&antpos_[0][1],      "deg|m"},
     {"ant1-pos3",       1,  (void *)&antpos_[0][2],      "m|m"  },
@@ -161,8 +168,8 @@ EXPORT opt_t sysopts[]={
     {"ant1-antdele",    1,  (void *)&prcopt_.antdel[0][0],"m"   },
     {"ant1-antdeln",    1,  (void *)&prcopt_.antdel[0][1],"m"   },
     {"ant1-antdelu",    1,  (void *)&prcopt_.antdel[0][2],"m"   },
-    
-    {"ant2-postype",    3,  (void *)&antpostype_[1],     POSOPT },
+
+    {"ant2-postype",    3,  (void *)&prcopt_.refpos,     POSOPT },
     {"ant2-pos1",       1,  (void *)&antpos_[1][0],      "deg|m"},
     {"ant2-pos2",       1,  (void *)&antpos_[1][1],      "deg|m"},
     {"ant2-pos3",       1,  (void *)&antpos_[1][2],      "m|m"  },
@@ -172,13 +179,13 @@ EXPORT opt_t sysopts[]={
     {"ant2-antdelu",    1,  (void *)&prcopt_.antdel[1][2],"m"   },
     {"ant2-maxaveep",   0,  (void *)&prcopt_.maxaveep    ,""    },
     {"ant2-initrst",    3,  (void *)&prcopt_.initrst,    SWTOPT },
-    
+
     {"misc-timeinterp", 3,  (void *)&prcopt_.intpref,    SWTOPT },
     {"misc-sbasatsel",  0,  (void *)&prcopt_.sbassatsel, "0:all"},
     {"misc-rnxopt1",    2,  (void *)prcopt_.rnxopt[0],   ""     },
     {"misc-rnxopt2",    2,  (void *)prcopt_.rnxopt[1],   ""     },
     {"misc-pppopt",     2,  (void *)prcopt_.pppopt,      ""     },
-    
+
     {"file-satantfile", 2,  (void *)&filopt_.satantp,    ""     },
     {"file-rcvantfile", 2,  (void *)&filopt_.rcvantp,    ""     },
     {"file-staposfile", 2,  (void *)&filopt_.stapos,     ""     },
@@ -191,7 +198,7 @@ EXPORT opt_t sysopts[]={
     {"file-geexefile",  2,  (void *)&filopt_.geexe,      ""     },
     {"file-solstatfile",2,  (void *)&filopt_.solstat,    ""     },
     {"file-tracefile",  2,  (void *)&filopt_.trace,      ""     },
-    
+
     {"",0,NULL,""} /* terminator */
 };
 /* discard space characters at tail ------------------------------------------*/
@@ -206,7 +213,7 @@ static int enum2str(char *s, const char *comment, int val)
 {
     char str[32],*p,*q;
     int n;
-    
+
     n=sprintf(str,"%d:",val);
     if (!(p=strstr(comment,str))) {
         return sprintf(s,"%d",val);
@@ -218,20 +225,30 @@ static int enum2str(char *s, const char *comment, int val)
     strncpy(s,p+n,q-p-n); s[q-p-n]='\0';
     return (int)(q-p-n);
 }
-/* string to enum ------------------------------------------------------------*/
-static int str2enum(const char *str, const char *comment, int *val)
-{
-    const char *p;
-    char s[32];
-    
-    for (p=comment;;p++) {
-       if (!(p=strstr(p,str))) break;
-       if (*(p-1)!=':') continue;
-       for (p-=2;'0'<=*p&&*p<='9';p--) ;
-       return sscanf(p+1,"%d",val)==1;
+/* String to enum ------------------------------------------------------------
+ * Note if str is empty then the first comment digit is returned.
+ */
+static int str2enum(const char *str, const char *comment, int *val) {
+    for (const char *p = comment;; p++) {
+        p=strstr(p, str);
+        if (!p) break;
+        size_t i=p-comment;
+        if (i<1) continue;
+        if (comment[--i]!=':') continue;
+        /* Search for preceding digits */
+        size_t j=i;
+        while (j>0) {
+            char c=comment[j-1];
+            if (c<'0' || c>'9') break;
+            j--;
+        }
+        if (j==i) continue; /* No digits found */
+        return sscanf(comment+j,"%d",val)==1;
     }
-    sprintf(s,"%30.30s:",str);
-    if ((p=strstr(comment,s))) { /* number */
+    char s[32];
+    snprintf(s,sizeof(s),"%.30s:",str);
+    const char *p=strstr(comment,s);
+    if (p) { /* Number */
         return sscanf(p,"%d",val)==1;
     }
     return 0;
@@ -246,9 +263,9 @@ static int str2enum(const char *str, const char *comment, int *val)
 extern opt_t *searchopt(const char *name, const opt_t *opts)
 {
     int i;
-    
+
     trace(3,"searchopt: name=%s\n",name);
-    
+
     for (i=0;*opts[i].name;i++) {
         if (strstr(opts[i].name,name)) return (opt_t *)(opts+i);
     }
@@ -280,9 +297,9 @@ extern int str2opt(opt_t *opt, const char *str)
 extern int opt2str(const opt_t *opt, char *str)
 {
     char *p=str;
-    
+
     trace(3,"opt2str : name=%s\n",opt->name);
-    
+
     switch (opt->format) {
         case 0: p+=sprintf(p,"%d"   ,*(int   *)opt->var); break;
         case 1: p+=sprintf(p,"%.15g",*(double*)opt->var); break;
@@ -301,9 +318,9 @@ extern int opt2buf(const opt_t *opt, char *buff)
 {
     char *p=buff;
     int n;
-    
+
     trace(3,"opt2buf : name=%s\n",opt->name);
-    
+
     p+=sprintf(p,"%-18s =",opt->name);
     p+=opt2str(opt,p);
     if (*opt->comment) {
@@ -325,9 +342,9 @@ extern int loadopts(const char *file, opt_t *opts)
     opt_t *opt;
     char buff[2048],*p;
     int n=0;
-    
+
     trace(3,"loadopts: file=%s\n",file);
-    
+
     if (!(fp=fopen(file,"r"))) {
         trace(1,"loadopts: options file open error (%s)\n",file);
         return 0;
@@ -335,9 +352,9 @@ extern int loadopts(const char *file, opt_t *opts)
     while (fgets(buff,sizeof(buff),fp)) {
         n++;
         chop(buff);
-        
+
         if (buff[0]=='\0') continue;
-        
+
         if (!(p=strstr(buff,"="))) {
             fprintf(stderr,"invalid option %s (%s:%d)\n",buff,file,n);
             continue;
@@ -345,14 +362,14 @@ extern int loadopts(const char *file, opt_t *opts)
         *p++='\0';
         chop(buff);
         if (!(opt=searchopt(buff,opts))) continue;
-        
+
         if (!str2opt(opt,p)) {
             fprintf(stderr,"invalid option value %s (%s:%d)\n",buff,file,n);
             continue;
         }
     }
     fclose(fp);
-    
+
     return 1;
 }
 /* save options to file --------------------------------------------------------
@@ -370,15 +387,15 @@ extern int saveopts(const char *file, const char *mode, const char *comment,
     FILE *fp;
     char buff[2048];
     int i;
-    
+
     trace(3,"saveopts: file=%s mode=%s\n",file,mode);
-    
+
     if (!(fp=fopen(file,mode))) {
         trace(1,"saveopts: options file open error (%s)\n",file);
         return 0;
     }
     if (comment) fprintf(fp,"# %s\n\n",comment);
-    
+
     for (i=0;*opts[i].name;i++) {
         opt2buf(opts+i,buff);
         fprintf(fp,"%s\n",buff);
@@ -391,36 +408,34 @@ static void buff2sysopts(void)
 {
     double pos[3],*rr;
     char buff[1024],*p,*id;
-    int i,j,sat,*ps;
-    
+    int i,j,sat,ps;
+
     prcopt_.elmin     =elmask_    *D2R;
     prcopt_.elmaskar  =elmaskar_  *D2R;
     prcopt_.elmaskhold=elmaskhold_*D2R;
-    
+
     for (i=0;i<2;i++) {
-        ps=i==0?&prcopt_.rovpos:&prcopt_.refpos;
+        ps=i==0?prcopt_.rovpos:prcopt_.refpos;
         rr=i==0?prcopt_.ru:prcopt_.rb;
-        
-        if (antpostype_[i]==0) { /* lat/lon/hgt */
-            *ps=0;
+
+        if (ps==POSOPT_POS_LLH) { /* lat/lon/hgt */
             pos[0]=antpos_[i][0]*D2R;
             pos[1]=antpos_[i][1]*D2R;
             pos[2]=antpos_[i][2];
             pos2ecef(pos,rr);
         }
-        else if (antpostype_[i]==1) { /* xyz-ecef */
-            *ps=0;
+        else if (ps==POSOPT_POS_XYZ) { /* xyz-ecef */
             rr[0]=antpos_[i][0];
             rr[1]=antpos_[i][1];
             rr[2]=antpos_[i][2];
         }
-        else *ps=antpostype_[i]-1;
     }
     /* excluded satellites */
     for (i=0;i<MAXSAT;i++) prcopt_.exsats[i]=0;
     if (exsats_[0]!='\0') {
         strcpy(buff,exsats_);
-        for (p=strtok(buff," ");p;p=strtok(NULL," ")) {
+        char *q;
+        for (p=strtok_r(buff," ",&q);p;p=strtok_r(NULL," ",&q)) {
             if (*p=='+') id=p+1; else id=p;
             if (!(sat=satid2no(id))) continue;
             prcopt_.exsats[sat-1]=*p=='+'?2:1;
@@ -430,11 +445,17 @@ static void buff2sysopts(void)
     for (i=0;i<NFREQ;i++) {
         for (j=0;j<9;j++) prcopt_.snrmask.mask[i][j]=0.0;
         strcpy(buff,snrmask_[i]);
-        for (p=strtok(buff,","),j=0;p&&j<9;p=strtok(NULL,",")) {
+        char *q;
+        for (p=strtok_r(buff,",",&q),j=0;p&&j<9;p=strtok_r(NULL,",",&q)) {
             prcopt_.snrmask.mask[i][j++]=atof(p);
         }
     }
-    /* number of frequency (4:L1+L5) */
+    /* Guard number of frequencies */
+    if (prcopt_.nf>NFREQ) {
+       fprintf(stderr,"Number of frequencies %d limited to %d, rebuild with NFREQ=%d\n",prcopt_.nf, NFREQ, prcopt_.nf);
+        prcopt_.nf=NFREQ;
+    }
+    /* number of frequency (4:L1+L5) TODO ????*/
     /*if (prcopt_.nf==4) {
         prcopt_.nf=3;
         prcopt_.freqopt=1;
@@ -444,25 +465,27 @@ static void buff2sysopts(void)
 static void sysopts2buff(void)
 {
     double pos[3],*rr;
-    char id[32],*p;
-    int i,j,sat,*ps;
-    
+    char id[8],*p;
+    int i,j,sat,ps;
+
     elmask_    =prcopt_.elmin     *R2D;
     elmaskar_  =prcopt_.elmaskar  *R2D;
     elmaskhold_=prcopt_.elmaskhold*R2D;
-    
+
     for (i=0;i<2;i++) {
-        ps=i==0?&prcopt_.rovpos:&prcopt_.refpos;
+        ps=i==0?prcopt_.rovpos:prcopt_.refpos;
         rr=i==0?prcopt_.ru:prcopt_.rb;
-        
-        if (*ps==0) {
-            antpostype_[i]=0;
+
+        if (ps==POSOPT_POS_LLH) {
             ecef2pos(rr,pos);
             antpos_[i][0]=pos[0]*R2D;
             antpos_[i][1]=pos[1]*R2D;
             antpos_[i][2]=pos[2];
+        } else if (ps==POSOPT_POS_XYZ) {
+            antpos_[i][0] = rr[0];
+            antpos_[i][1] = rr[1];
+            antpos_[i][2] = rr[2];
         }
-        else antpostype_[i]=*ps+1;
     }
     /* excluded satellites */
     exsats_[0]='\0';
@@ -481,7 +504,7 @@ static void sysopts2buff(void)
             p+=sprintf(p,"%s%.0f",j>0?",":"",prcopt_.snrmask.mask[i][j]);
         }
     }
-    /* number of frequency (4:L1+L5) */
+    /* number of frequency (4:L1+L5) TODO ???? */
     /*if (prcopt_.nf==3&&prcopt_.freqopt==1) {
         prcopt_.nf=4;
         prcopt_.freqopt=0;
@@ -495,9 +518,9 @@ static void sysopts2buff(void)
 extern void resetsysopts(void)
 {
     int i,j;
-    
+
     trace(3,"resetsysopts:\n");
-    
+
     prcopt_=prcopt_default;
     solopt_=solopt_default;
     filopt_.satantp[0]='\0';
@@ -508,7 +531,6 @@ extern void resetsysopts(void)
     filopt_.blq    [0]='\0';
     filopt_.solstat[0]='\0';
     filopt_.trace  [0]='\0';
-    for (i=0;i<2;i++) antpostype_[i]=0;
     elmask_=15.0;
     elmaskar_=0.0;
     elmaskhold_=0.0;
@@ -528,7 +550,7 @@ extern void resetsysopts(void)
 extern void getsysopts(prcopt_t *popt, solopt_t *sopt, filopt_t *fopt)
 {
     trace(3,"getsysopts:\n");
-    
+
     buff2sysopts();
     if (popt) *popt=prcopt_;
     if (sopt) *sopt=solopt_;
@@ -546,7 +568,7 @@ extern void setsysopts(const prcopt_t *prcopt, const solopt_t *solopt,
                        const filopt_t *filopt)
 {
     trace(3,"setsysopts:\n");
-    
+
     resetsysopts();
     if (prcopt) prcopt_=*prcopt;
     if (solopt) solopt_=*solopt;
