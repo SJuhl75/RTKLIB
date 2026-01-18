@@ -32,7 +32,7 @@ add_executable(t_geoid t_geoid.c ${RTKLBI_DIR}/rtkcmn.c ${RTKLBI_DIR}/trace.c ${
 target_link_libraries(t_geoid m lapack blas)
 
 add_executable(t_ppp t_ppp.c ${RTKLBI_DIR}/rtkcmn.c ${RTKLBI_DIR}/trace.c ${RTKLBI_DIR}/ephemeris.c ${RTKLBI_DIR}/preceph.c ${RTKLBI_DIR}/sbas.c ${RTKLBI_DIR}/ionex.c ${RTKLBI_DIR}/pntpos.c ${RTKLBI_DIR}/ppp.c ${RTKLBI_DIR}/ppp_ar.c ${RTKLBI_DIR}/lambda.c ${RTKLBI_DIR}/tides.c)
-target_link_libraries(t_ppp m lapack blas)
+target_link_libraries(t_ppp m lapack blas rtklib)
 
 add_executable(t_ionex t_ionex.c ${RTKLBI_DIR}/rtkcmn.c ${RTKLBI_DIR}/trace.c ${RTKLBI_DIR}/preceph.c ${RTKLBI_DIR}/ionex.c)
 target_link_libraries(t_ionex m lapack blas)

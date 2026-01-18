@@ -71,7 +71,7 @@ extern void compute_sat_pos_from_az_el(const double pos[3], double az, double el
  *
  * \return 0 upon error, 1 if OK (following RTKLIB convention)
  */
-extern int galioncorr(gtime_t time, const double iono_gal_coeffs[], const double *pos,
+EXPORT int galioncorr(gtime_t time, const double iono_gal_coeffs[], const double *pos,
                       const double *azel, double *delay_l1, double *var) {
 
     double tec_tecu;

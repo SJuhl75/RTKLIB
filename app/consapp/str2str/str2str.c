@@ -197,8 +197,8 @@ static int decodepath(const char *path, int *type, char *strpath, int *fmt)
     if      (!strncmp(path,"serial",6)) *type=STR_SERIAL;
     else if (!strncmp(path,"tcpsvr",6)) *type=STR_TCPSVR;
     else if (!strncmp(path,"tcpcli",6)) *type=STR_TCPCLI;
-    else if (!strncmp(path,"ntripc_s",8)) *type=STR_NTRIPC_S;
-    else if (!strncmp(path,"ntripc_c",8)) *type=STR_NTRIPC_C;
+    else if (!strncmp(path,"ntripc_s",8)) *type=STR_NTRIPCAS;  /* NTRIP caster (server-side) */
+    else if (!strncmp(path,"ntripc_c",8)) *type=STR_NTRIPCLI;  /* NTRIP client */
     else if (!strncmp(path,"ntripc",6)) *type=STR_NTRIPCAS;
     else if (!strncmp(path,"ntrips",6)) *type=STR_NTRIPSVR;
     else if (!strncmp(path,"ntrip", 5)) *type=STR_NTRIPCLI;
@@ -282,7 +282,7 @@ static void deamonise(void)
     char path[1024];
     reppath(LOGFILE, path, time, "", "");
     open(path, O_WRONLY|O_CREAT|O_TRUNC, 0666);
-    dup(1);
+    (void)dup(1);  /* suppress unused result warning */
 #endif
 }
 

@@ -217,7 +217,7 @@ end:
 * return : status (1:ok,0:error)
 * notes  : return ok with delay = 0 and var = VAR_NOTEC if el < MIN_EL or h < MIN_HGT
 *-----------------------------------------------------------------------------*/
-extern int ionssr(gtime_t time, const nav_t *nav, const double *pos,
+EXPORT int ionssr(gtime_t time, const nav_t *nav, const double *pos,
                   const double *azel, double *delay, double *var)
 {
     static const double ALPHA = 40.30E16 / FREQL1 / FREQL1; /* tecu->L1 iono (m) */

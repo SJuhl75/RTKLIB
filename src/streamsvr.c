@@ -696,13 +696,14 @@ extern int strsvrstart(strsvr_t *svr, int *opts, int *strs, const char **paths,
         return 0;
     }
 
+    /* open log streams */
+    for (i=0;i<svr->nstr;i++) {
         if (strs[i]==STR_NONE||strs[i]==STR_FILE||!logs[i]||!*logs[i]) continue;
         stropen(svr->strlog+i,STR_FILE,STR_MODE_W,logs[i]);
-    /* open log streams */
-    /* write start commands to input streams */
+    }
+    
     /* write start commands to input/output streams */
     for (i=0;i<svr->nstr;i++) {
-    }    for (i=0;i<svr->nstr;i++) {
         if (!cmds[i]) continue;
         strwrite(svr->stream+i,(uint8_t *)"",0); /* for connect */
         sleepms(100);

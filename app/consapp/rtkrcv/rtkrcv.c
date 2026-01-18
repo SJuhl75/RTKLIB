@@ -894,27 +894,6 @@ static void prstatus(vt_t *vt)
         }
         vt_printf(vt,"%-15s %-9s: %s\n","# of rtcm messages",type[i],s);
     }
-    vt_printf(vt,"%-28s: %s","solution status",sol[rtkstat]);
-    if (rtkstat==1) vt_printf(vt," (%ds)",rtk.nfix);
-    time2str(rtk.sol.time,tstr,9);
-    vt_printf(vt,"\n%-28s: %s\n","time of receiver clock rover",rtk.sol.time.time?tstr:"-");
-    vt_printf(vt,"%-28s: %s","chrony update delta","");
-    if (rtk.chrony_delta < -99) { vt_printf(vt,"INACTIVE\n"); }
-    else { vt_printf(vt,"%+.9fs\n",rtk.chrony_delta); }
-    vt_printf(vt,"%-28s: %.3f,%.3f,%.3f,%.3f\n","time sys offset (ns)",rtk.sol.dtr[1]*1e9,
-              rtk.sol.dtr[2]*1e9,rtk.sol.dtr[3]*1e9,rtk.sol.dtr[4]*1e9);
-    vt_printf(vt,"%-28s: %.3f\n","solution interval (s)",rtk.tt);
-    vt_printf(vt,"%-28s: %.3f\n","age of differential (s)",rtk.sol.age);
-    vt_printf(vt,"%-29s: %.2f (%.1f%%)\n","AR validation ratio (Fα)",rtk.sol.ratio,rtk.sol.ratio_pr);
-    vt_printf(vt,"%-28s: %d\n","# of satellites rover",nsat0);
-    vt_printf(vt,"%-28s: %d\n","# of satellites base",nsat1);
-    vt_printf(vt,"%-28s: %d\n","# of valid satellites",rtk.sol.ns);
-    vt_printf(vt,"%-28s: %.1f,%.1f,%.1f,%.1f,%.1f\n","GDOP/PDOP/HDOP/VDOP/TDOP",dop[0],dop[1],dop[2],dop[3],dop[4]);
-    vt_printf(vt,"%-28s: %.2f\n","Circ. Err. Probable R95 (cm)",
-            (rtkstat==1)?(rtk.Pa?100*SQRT(rtk.Pa[0]+rtk.Pa[1+1*rtk.na]):0):(rtk.P?100*SQRT(rtk.P[0]+rtk.P[1+1*rtk.nx]):0));
-    vt_printf(vt,"%-28s: %d\n","# of real estimated states",rtk.na);
-    vt_printf(vt,"%-28s: %d\n","# of all estimated states",rtk.nx);
-=======
     vt_printf(vt,"%-28s: %s\n","solution status",sol[rtkstat]);
     time2str(rtk->sol.time,tstr,9);
     vt_printf(vt,"%-28s: %s\n","time of receiver clock rover",rtk->sol.time.time?tstr:"-");
@@ -929,7 +908,6 @@ static void prstatus(vt_t *vt)
     vt_printf(vt,"%-28s: %.1f,%.1f,%.1f,%.1f\n","GDOP/PDOP/HDOP/VDOP",dop[0],dop[1],dop[2],dop[3]);
     vt_printf(vt,"%-28s: %d\n","# of real estimated states",rtk->na);
     vt_printf(vt,"%-28s: %d\n","# of all estimated states",rtk->nx);
->>>>>>> ssr-nequick-merge:app/consapp/rtkrcv/rtkrcv.c
     vt_printf(vt,"%-28s: %.3f,%.3f,%.3f\n","pos xyz single (m) rover",
             rtk->sol.rr[0],rtk->sol.rr[1],rtk->sol.rr[2]);
     if (norm(rtk->sol.rr,3)>0.0) ecef2pos(rtk->sol.rr,pos); else pos[0]=pos[1]=pos[2]=0.0;
@@ -970,12 +948,12 @@ static void prstatus(vt_t *vt)
     }
 
     /* Calculate baseline using Vincenty's formula */
-    if (norm(rtk.sol.rr,3)>0.0) ecef2pos(rtk.sol.rr,pos); else pos[0]=pos[1]=pos[2]=0.0;
-    if (norm(rtk.rb,3)>0.0) ecef2pos(rtk.rb,posb); else posb[0]=posb[1]=posb[2]=0.0;
-    if (norm(rtk.sol.rr,3)>0.0 && norm(rtk.rb,3)>0.0) {
+    if (norm(rtk->sol.rr,3)>0.0) ecef2pos(rtk->sol.rr,pos); else pos[0]=pos[1]=pos[2]=0.0;
+    if (norm(rtk->rb,3)>0.0) ecef2pos(rtk->rb,posb); else posb[0]=posb[1]=posb[2]=0.0;
+    if (norm(rtk->sol.rr,3)>0.0 && norm(rtk->rb,3)>0.0) {
         vbl=vincenty(pos[0],pos[1],posb[0],posb[1]);
-        vt_printf(vt,"%-28s: %.4f±%.5f (%.6f%%)\n","Vincenty's Distance (m)",vbl,T_cval(rtk.bl.nmax-1,0.95)*rtk.bl.sl[3]/sqrt(rtk.bl.nmax),
-        100*rtk.bl.sl[3]/vbl);
+        vt_printf(vt,"%-28s: %.4f±%.5f (%.6f%%)\n","Vincenty's Distance (m)",vbl,T_cval(rtk->bl.nmax-1,0.95)*rtk->bl.sl[3]/sqrt(rtk->bl.nmax),
+        100*rtk->bl.sl[3]/vbl);
     }
     vt_printf(vt,"%-28s: %.3f\n","baseline length float (m)",bl1);
     vt_printf(vt,"%-28s: %.3f\n","baseline length fixed (m)",bl2);
@@ -985,7 +963,7 @@ static void prstatus(vt_t *vt)
     vt_printf(vt,"%-28s: %d\n","rtklib time mark count",tmcount);
     
     for (i=90/2;i>0;i--) {
-        if (rtk.el[i].n > 0) vt_printf(vt,"%-28s: %2d-%2d: n=%5d cn0=%4.0f-%4.1f-%4.0f d=%2.0f  pr=%.1f\n", "Elevation", i*2-1, i*2, rtk.el[i].n, (float)rtk.el[i].min,(float)rtk.el[i].snr/rtk.el[i].n, (float)rtk.el[i].max,(float)rtk.el[i].max-(float)rtk.el[i].min,(float)rtk.el[i].sd/rtk.el[i].n);
+        if (rtk->el[i].n > 0) vt_printf(vt,"%-28s: %2d-%2d: n=%5d cn0=%4.0f-%4.1f-%4.0f d=%2.0f  pr=%.1f\n", "Elevation", i*2-1, i*2, rtk->el[i].n, (float)rtk->el[i].min,(float)rtk->el[i].snr/rtk->el[i].n, (float)rtk->el[i].max,(float)rtk->el[i].max-(float)rtk->el[i].min,(float)rtk->el[i].sd/rtk->el[i].n);
     }
     free(rtk);
 }
@@ -1713,8 +1691,6 @@ static void *con_thread(void *arg)
             case  2: cmd_restart  (args,narg,con->vt); break;
             case  3: cmd_solution (args,narg,con->vt); break;
             case  4: cmd_status   (args,narg,con->vt); break;
-            case 20: cmd_lglstatus (args,narg,con->vt); break;
-            case 21: cmd_hatch    (args,narg,con->vt); break;
             case  5: cmd_satellite(args,narg,con->vt); break;
             case  6: cmd_observ   (args,narg,con->vt); break;
             case  7: cmd_navidata (args,narg,con->vt); break;
@@ -1730,7 +1706,8 @@ static void *con_thread(void *arg)
             case 17: cmd_log      (args,narg,con->vt); break;
             case 18: cmd_help     (args,narg,con->vt); break;
             case 19: cmd_help     (args,narg,con->vt); break;
-            case 20: /* exit */
+            case 20: cmd_lglstatus (args,narg,con->vt); break;
+            case 22: /* exit */
                 if (con->vt->type) con->state=0;
                 break;
             case 21: /* shutdown */
@@ -1874,7 +1851,7 @@ static void deamonise(void)
     char path[1024];
     reppath(LOGFILE, path, time, "", "");
     open(path, O_WRONLY|O_CREAT|O_TRUNC, 0666);
-    dup(1);
+    (void)dup(1);  /* suppress unused result warning */
 #endif
 }
 

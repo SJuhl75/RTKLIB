@@ -535,10 +535,10 @@ extern void satno2id(int sat, char id[8])
         case SYS_GPS: snprintf(id,8,"G%02d",prn-MINPRNGPS+1); return;
         case SYS_GLO: snprintf(id,8,"R%02d",prn-MINPRNGLO+1); return;
         case SYS_GAL: snprintf(id,8,"E%02d",prn-MINPRNGAL+1); return;
-        case SYS_QZS: snprintf(id,8,"J%02d",prn-MINPRNQZS+1); return;
+        case SYS_QZS: snprintf(id,16,"J%02d",prn-MINPRNQZS+1); return;
         case SYS_CMP: snprintf(id,8,"C%02d",prn-MINPRNCMP+1); return;
         case SYS_IRN: snprintf(id,8,"I%02d",prn-MINPRNIRN+1); return;
-        case SYS_LEO: snprintf(id,8,"L%02d",prn-MINPRNLEO+1); return;
+        case SYS_LEO: snprintf(id,16,"L%02d",prn-MINPRNLEO+1); return;
         case SYS_SBS: snprintf(id,8,"%03d" ,prn); return;
     }
     strcpy(id,"");
@@ -2277,10 +2277,11 @@ extern void pos2ecef(const double *pos, double *r)
     r[2] = (p1mee * N + alt) * sinlat; 	/* ecef->z = (p1mee * N + alt) * sinlat;*/
 }
 
-* compute ecef to local coordinate transformation matrix
-* compute ecef to local coordinate transfromation matrix
+/* compute ecef to local coordinate transformation matrix
+   compute ecef to local coordinate transfromation matrix */
 /* ecef to local coordinate transformation matrix ------------------------------
-/* ecef to local coordinate transfromation matrix ------------------------------* args   : double *pos      I   geodetic position {lat,lon} (rad)
+   ecef to local coordinate transfromation matrix ------------------------------ */
+/* args   : double *pos      I   geodetic position {lat,lon} (rad)
 *          double *E        O   ecef to local coord transformation matrix (3x3)
 * return : none
 * notes  : matrix stored by column-major order (fortran convention)
@@ -3766,9 +3767,8 @@ extern void dops(int ns, const double *azel, double elmin, double *dop)
     }
     if (n<4) return;
 
-    
-    matmul("NT",4,4,n,1.0,H,H,0.0,Q);	    /* cofactor matrix */
-    matmul("NT",4,4,n,H,H,Q);    if (!matinv(Q,4)) {
+    matmul("NT",4,4,n,H,H,Q);       /* cofactor matrix */
+    if (!matinv(Q,4)) {
         dop[0]=SQRT(Q[0]+Q[5]+Q[10]+Q[15]); /* GDOP */
         dop[1]=SQRT(Q[0]+Q[5]+Q[10]);       /* PDOP */
         dop[2]=SQRT(Q[0]+Q[5]);             /* HDOP */

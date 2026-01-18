@@ -123,6 +123,8 @@ static int read_mpnt(FILE *fp, double *bound, gisd_t **p)
     return 1;
 }
 /* read polyline data ---------------------------------------------------------*/
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-result"
 static int read_poly(FILE *fp, double *bound, gisd_t **p)
 {
     gis_poly_t *poly;
@@ -140,7 +142,7 @@ static int read_poly(FILE *fp, double *bound, gisd_t **p)
         return 0;
     }
     for (i=0;i<nt;i++) {
-        fread(buff,4,1,fp);
+        (void)fread(buff,4,1,fp);
         part[i]=I4_L(buff);
     }
     for (i=0;i<nt;i++) {
@@ -185,7 +187,10 @@ static int read_poly(FILE *fp, double *bound, gisd_t **p)
     free(part);
     return 1;
 }
+#pragma GCC diagnostic pop
 /* read polygon data ---------------------------------------------------------*/
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-result"
 static int read_polygon(FILE *fp, double *bound, gisd_t **p)
 {
     gis_polygon_t *polygon;
@@ -203,7 +208,7 @@ static int read_polygon(FILE *fp, double *bound, gisd_t **p)
         return 0;
     }
     for (i=0;i<nt;i++) {
-        fread(buff,4,1,fp);
+        (void)fread(buff,4,1,fp);
         part[i]=I4_L(buff);
     }
     for (i=0;i<nt;i++) {
@@ -248,7 +253,10 @@ static int read_polygon(FILE *fp, double *bound, gisd_t **p)
     free(part);
     return 1;
 }
+#pragma GCC diagnostic pop
 /* read shapefile records ----------------------------------------------------*/
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-result"
 static int gis_read_record(FILE *fp, FILE *fp_idx, int type, double *bound,
                            gisd_t **data)
 {
@@ -286,7 +294,7 @@ static int gis_read_record(FILE *fp, FILE *fp_idx, int type, double *bound,
         }
         else { /* skip record */
             for (int j=0;j<len1-4;j++) {
-                fread(buff,1,1,fp);
+                (void)fread(buff,4,1,fp);
             }
         }
     }
@@ -298,6 +306,7 @@ static int gis_read_record(FILE *fp, FILE *fp_idx, int type, double *bound,
     }
     return 1;
 }
+#pragma GCC diagnostic pop
 /* read gis data from shapefile ------------------------------------------------
 * read gis data from shapefile (ref [1])
 * args   : char   *file     I   shapefile

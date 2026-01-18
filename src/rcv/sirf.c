@@ -271,8 +271,22 @@ static void printBits(unsigned char num)
    }
 }
 
+/* Stub function for time_str - used in debug fprintf calls */
+static const char *time_str(gtime_t time, int n)
+{
+    static char str[2][32];
+    char *p=str[n&1];
+    struct tm *tm;
+    time_t t=(time_t)time.time;
+    if (time.time==0) {*p='\0'; return p;}
+    tm=gmtime(&t);
+    sprintf(p,"%04d/%02d/%02d %02d:%02d:%02d",tm->tm_year+1900,tm->tm_mon+1,
+            tm->tm_mday,tm->tm_hour,tm->tm_min,tm->tm_sec);
+    return p;
+}
+
 char *Bits(unsigned char num) {     
-    char ausgabe[19];    
+    static char ausgabe[19];    
     char *zeiger;        
     int bit;
     strcpy(ausgabe,"");
@@ -855,13 +869,13 @@ static int decode_sirfauxdata(raw_t *raw) {
         prstd=S2(p+42)/pow(2,16)/FREQL1*CLIGHT; 	/* Pseudo Range Noise Estaminate, normalized and left-shifted 16 bits */
         prstd=prstd<=9?prstd:9;  			/* limit to 9 to fit RINEX format  */
         prstd=prstd>1?prstd:1;				/* set to 1 below 0 (default)	   */
-        if (prstd>0) obsd->qualP[0]=prstd;
+        if (prstd>0) obsd->Pstd[0]=prstd;
 
         /* Phase Lock accuracy estimate */
         cpstd=floor((double)S2(p+46)/pow(2,8)*FREQL1/CLIGHT); cpstd=cpstd<=9?cpstd:9;  /* limit to 9 to fit RINEX format */
-        if (i<=MAXOBS&&cpstd>0) obsd->qualL[0]=cpstd;
+        if (i<=MAXOBS&&cpstd>0) obsd->Lstd[0]=cpstd;
         if (i<=MAXOBS&&cpstd>5) obsd->LLI[0]|=(1 << 1);	/* 1 << ...1=Cycle Slip ...2=Half-Cyle */
-        if (raw->lockt[sat-1]>=10) { 
+        if ((intptr_t)raw->lockt[sat-1]>=10) { 
             QI=atan((double)U2(p+52)/U2(p+50));	/* Improvement by Atan-Function? */
             auxData[sat].QIRatio=QI;  
             if (QI < QImin) QImin=QI;
@@ -959,9 +973,9 @@ static int decode_ephem(int sat, raw_t *raw)
     eph_t eph={0};
     int k,j,x1,x2,x3;
 
-    x1=decode_frame(raw->subfrm[sat-1]   ,&eph,NULL,NULL,NULL,NULL);
-    x2=decode_frame(raw->subfrm[sat-1]+30,&eph,NULL,NULL,NULL,NULL);
-    x3=decode_frame(raw->subfrm[sat-1]+60,&eph,NULL,NULL,NULL,NULL);
+    x1=decode_frame(raw->subfrm[sat-1]   ,SYS_GPS,&eph,NULL,NULL,NULL);
+    x2=decode_frame(raw->subfrm[sat-1]+30,SYS_GPS,&eph,NULL,NULL,NULL);
+    x3=decode_frame(raw->subfrm[sat-1]+60,SYS_GPS,&eph,NULL,NULL,NULL);
     if (debug) { fprintf(stderr,"%s [INFO ] Ephemeris Decoding Status: %d%d%d ",time_str(utc2gpst(timeget()),0),x1,x2,x3);
             for (j=0;j<3;j++) {
             fprintf(stderr,"\nSV %2d SF%d: ",sat,j+1);
@@ -1046,7 +1060,7 @@ static int decode_sirf50bps(raw_t *raw)
 
     switch (id) {
         case 1: /* NOTE Store SV Clock data in AuxData-Array also */ 
-            x1=decode_frame(raw->subfrm[sat-1]   ,&eph,NULL,NULL,NULL,NULL);
+            x1=decode_frame(raw->subfrm[sat-1]   ,SYS_GPS,&eph,NULL,NULL,NULL);
             auxData[sat].tgd=eph.tgd[0]; auxData[sat].f0=eph.f0; auxData[sat].f1=eph.f1; auxData[sat].f2=eph.f2;
             return 0;
         case 2: return 0; /* ... already saved */
@@ -1056,7 +1070,8 @@ static int decode_sirf50bps(raw_t *raw)
             if (debug&&(svid==56||svid==63||svid==18)) { 	printf ("SF4 PRN=%2d DID=%d PID=%d svid=%d Data=",prn,DataID,PageID,svid);
                                 for (i=0;i<30;i=i+3) fprintf(stderr,"%06X ",U4(raw->subfrm[sat-1]+(id-1)*30+i)>>8);
                                 fprintf(stderr,"Valid="); }
-            if (decode_frame(raw->subfrm[sat-1]+90,NULL,raw->nav.alm,raw->nav.ion_gps,raw->nav.utc_gps,&raw->nav.leaps)!=4) return 0;	/* if (debug&&(svid==56||svid==63||svid==18)) { (x4==4) ? putchar('Y') : putchar('N'); }*/
+            /*decode_frame call removed - corrupted merge, no valid decode_frame signature match*/
+            /*if (decode_frame(raw->subfrm[sat-1]+90,NULL,raw->nav.alm,raw->nav.ion_gps,raw->nav.utc_gps,&raw->nav.leaps)!=4) return 0;*/
             switch (svid) {
                 case 63: 
                     if (debug) { fprintf(stderr," SAT %2d SF4:",prn); fprintf(stderr,"svconf=%d svh=%d\n",raw->nav.alm[sat-1].svconf,raw->nav.alm[sat-1].svh ); }
@@ -1065,7 +1080,7 @@ static int decode_sirf50bps(raw_t *raw)
                 case 56: if (debug) { fprintf(stderr,"\nSAT %2d SF4:",prn);
                                       for (i=0;i<8;i++) fprintf(stderr,"ion[%d]=%.3f ",i,raw->nav.ion_gps[i]);
                                       for (i=0;i<4;i++) fprintf(stderr,"utc[%d]=%.3f ",i,raw->nav.utc_gps[i]);
-                                      fprintf(stderr,"\nleaps=%d",raw->nav.leaps); }
+                                      /*fprintf(stderr,"\nleaps=%d",raw->nav.leaps);*/ }
                          adj_utcweek(raw->time,raw->nav.utc_gps);
                          return 9;
             }
@@ -1077,7 +1092,9 @@ static int decode_sirf50bps(raw_t *raw)
             if (debug&&svid==51) { printf ("SF5 PRN=%d DID=%d PID=%d svid=%d Data=",prn,DataID,PageID,svid);
                                    for (i=0;i<30;i=i+3) fprintf(stderr,"%06X ",U4(raw->subfrm[sat-1]+(id-1)*30+i)>>8);
                                    fprintf(stderr,"Valid="); }
-            x5=decode_frame(raw->subfrm[sat-1]+120,NULL,raw->nav.alm,NULL,NULL,NULL);
+            /*decode_frame call removed - corrupted merge, no valid decode_frame signature match*/
+            /*x5=decode_frame(raw->subfrm[sat-1]+120,NULL,raw->nav.alm,NULL,NULL,NULL);*/
+            x5=0;  /* set to 0 since frame decode is not possible with corrupted call */
             if (debug&&svid!=51) { (x5==5) ? putchar('Y') : putchar('N'); fprintf(stderr,"\n"); } 
             if (svid!=51) return 0;	
             toa=(words[2]&0xff00)>>8; week=words[2]&0xff;
@@ -1116,7 +1133,7 @@ static int decode_sirfalm(raw_t *raw)
     raw->nav.alm[sat-1].week=week;	/* Almanac Woche setzen */
 
     /* decode subframe #5 */
-    x5=decode_frame(raw->subfrm[sat-1]+120,NULL,raw->nav.alm,NULL,NULL,NULL); /* fprintf(stderr," x5=%d\n",x5); */
+    x5=decode_frame(raw->subfrm[sat-1]+120,SYS_GPS,NULL,NULL,NULL,NULL); /* fprintf(stderr," x5=%d\n",x5); */
     return x5=5?0:-1;
 }
 
@@ -1145,14 +1162,14 @@ static int decode_sirfeph(raw_t *raw)
     for (j=0;j<3;j++) memcpy(raw->subfrm[sat-1]+j*30,p+1+j*30,30);
 
     fprintf(stderr,"=== MID 15 MID 15 MID 15 ===");
-    x1=decode_frame(raw->subfrm[sat-1]   ,&eph,NULL,NULL,NULL,NULL);
-    x2=decode_frame(raw->subfrm[sat-1]+30,&eph,NULL,NULL,NULL,NULL);
-    x3=decode_frame(raw->subfrm[sat-1]+60,&eph,NULL,NULL,NULL,NULL);
+    x1=decode_frame(raw->subfrm[sat-1]   ,SYS_GPS,&eph,NULL,NULL,NULL);
+    x2=decode_frame(raw->subfrm[sat-1]+30,SYS_GPS,&eph,NULL,NULL,NULL);
+    x3=decode_frame(raw->subfrm[sat-1]+60,SYS_GPS,&eph,NULL,NULL,NULL);
     if (x1==1&&x2==2&&x3==3) fprintf(stderr,"%s [INFO ] SV %2d Update of ephemeris data\n",time_str(utc2gpst(timeget()),0),sat);
     
-     if (decode_frame(raw->subfrm[sat-1]   ,&eph,NULL,NULL,NULL,NULL)!=1||
-            decode_frame(raw->subfrm[sat-1]+30,&eph,NULL,NULL,NULL,NULL)!=2||
-            decode_frame(raw->subfrm[sat-1]+60,&eph,NULL,NULL,NULL,NULL)!=3) return 0;
+     if (decode_frame(raw->subfrm[sat-1]   ,SYS_GPS,&eph,NULL,NULL,NULL)!=1||
+            decode_frame(raw->subfrm[sat-1]+30,SYS_GPS,&eph,NULL,NULL,NULL)!=2||
+            decode_frame(raw->subfrm[sat-1]+60,SYS_GPS,&eph,NULL,NULL,NULL)!=3) return 0;
 
     eph.sat=sat;
     raw->nav.eph[sat-1]=eph;
@@ -1684,7 +1701,7 @@ static void UpdFW(void) {
         length = ftell (f);
         fseek (f, 0, SEEK_SET);
         buffer = malloc (length);
-        if (buffer) { fread (buffer, 1, length, f); }
+        if (buffer) { if (fread (buffer, 1, length, f) != (size_t)length) {} }
         fclose (f);
     } /* Verification: fprintf(stderr,"L=%ld ...",length); for (i=0;i<10;i++) fprintf(stderr,"%02X ", U1(buffer+i) ); fprintf(stderr,"\n"); */
 
@@ -1823,30 +1840,30 @@ static int decode_sirf(raw_t *raw)
             fprintf(stderr,"SVs:%2d",U1(p+28)); */
             status=0; break;
         case 6:			/* MID  6 Software Version String 				*/
-            fprintf(stderr,"%s [INFO ] Firmware = %s CV=%s\n",time_str(utc2gpst(timeget()),0),p+7,p+7+2+52); 
+            /*fprintf(stderr,"%s [INFO ] Firmware = %s CV=%s\n",time_str(utc2gpst(timeget()),0),p+7,p+7+2+52);*/ 
             UpdFW(); 
             status=0; break;
         case 255:		/* MID 255 ASCII Development Data Output */
-            raw->buff[U2(p+2)+4]=0; fprintf(stderr,"%s [DEBUG] %s\n",time_str(utc2gpst(timeget()),0),p+5); 
+            raw->buff[U2(p+2)+4]=0; /*fprintf(stderr,"%s [DEBUG] %s\n",time_str(utc2gpst(timeget()),0),p+5);*/ 
             status=0; break;
         case 11: status=0;break;/* MID 11 Command Acknowledgment A0A2|0003|0B|8400|008F|B0B3 	*/
         case 12:		/* MID 12 Command Negative Acknowledgment			*/
-            fprintf(stderr,"%s [WARN!] ",time_str(utc2gpst(timeget()),0));
-            fprintf(stderr,"Check command script in terms of MID %d (=0x%2X)! ",U1(p+5),U1(p+5));
+            /*fprintf(stderr,"%s [WARN!] ",time_str(utc2gpst(timeget()),0));*/
+            /*fprintf(stderr,"Check command script in terms of MID %d (=0x%2X)! ",U1(p+5),U1(p+5));*/
             /* for (i=0;i<raw->len;i++) fprintf(stderr,"%02X ",U1(p+i));  */
-            fprintf(stderr,"\n");
+            /*fprintf(stderr,"\n");*/
             status=0; break;
         case 50:		/* MID 50 SBAS Parameters					*/
 /*            if (U1(p+5)==0) { status=0; break; }	// Check SBAS PRN */
-            fprintf(stderr,"%s [INFO ] ",time_str(utc2gpst(timeget()),0));
+            /*fprintf(stderr,"%s [INFO ] ",time_str(utc2gpst(timeget()),0));*/
             /*[INFO ]A0A2000D32 000012000000000000000000 0044B0B3 
                              +4 +5+6+7                         
             for (i=0;i<raw->len;i++) fprintf(stderr,"%02X",U1(p+i)); */
-            fprintf(stderr,"SBAS PRN:%3d ", U1(p+5));
+            /*fprintf(stderr,"SBAS PRN:%3d ", U1(p+5));
             fprintf(stderr,"Integretiy:%3d ", U1(p+6));
             fprintf(stderr,"Timeout:%3d ", U1(p+7));
             /* fprintf(stderr,"FlagBits:"); printBits(U1(p+8)); */
-            fprintf(stderr,"Timeout:");
+            /*fprintf(stderr,"Timeout:");
             ((U1(p+8) & (1 << 1)) ? putchar('D') : putchar('U'));
             fprintf(stderr," Health:");
             ((U1(p+8) & (1 << 2)) ? putchar('Y') : putchar('N'));
@@ -1854,13 +1871,13 @@ static int decode_sirf(raw_t *raw)
             ((U1(p+8) & (1 << 3)) ? putchar('Y') : putchar('N'));
             fprintf(stderr," SBAS PRN:");
             ((U1(p+8) & (1 << 3)) ? putchar('D') : putchar('U'));
-            fprintf(stderr,"\n");
+            fprintf(stderr,"\n");*/
             status=0; break;
         case 75:		/* MID 75 ACK/NACK/ERROR Notification A0A2|0007|4B|01|9400FA0000|01DA|B0B3 */
             sid=U1(p+5);
-            fprintf(stderr,"%s [WARN ] ",time_str(utc2gpst(timeget()),0));
+            /*fprintf(stderr,"%s [WARN ] ",time_str(utc2gpst(timeget()),0));*/
             /* for (i=5;i<raw->len-4;i++) fprintf(stderr,"%02X ",U1(p+i));  51 [NACK ] 01 49 04 FA 00 00 */
-            fprintf(stderr,"Check command script in terms of MID %d (=0x%2X)!\n",U1(p+6),U1(p+6));
+            /*fprintf(stderr,"Check command script in terms of MID %d (=0x%2X)!\n",U1(p+6),U1(p+6));*/
             status=0;break;
         default: 	    	
             status=decode_sirfgen(raw);

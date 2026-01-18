@@ -22,6 +22,8 @@ StartDialog::StartDialog(QWidget *parent)
     setTime(utc2gpst(timeget()));
 }
 //---------------------------------------------------------------------------
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-result"
 void StartDialog::setFileName(const QString &fn)
 {
     FILE *fp;
@@ -35,8 +37,8 @@ void StartDialog::setFileName(const QString &fn)
     if (expath(qPrintable(fn), paths, 1)) {
         sprintf(path_tag, "%s.tag", path);
         if ((fp = fopen(path_tag, "rb"))) {
-            fread(buff, 64, 1, fp);
-            if (!strncmp((char *)buff, "TIMETAG", 7) && fread(&timetag, 4, 1, fp)) {
+            (void)fread(buff, 64, 1, fp);
+            if (!strncmp((char *)buff, "TIMETAG", 7) && (size_t)fread(&timetag, 4, 1, fp) > 0) {
                 time.time = timetag;
                 time.sec = 0;
                 filename = fn;
@@ -46,6 +48,7 @@ void StartDialog::setFileName(const QString &fn)
         }
     }
 }
+#pragma GCC diagnostic pop
 //---------------------------------------------------------------------------
 void StartDialog::setTime(const gtime_t &time)
 {

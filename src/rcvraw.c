@@ -50,6 +50,7 @@
 *                           use integer types in stdint.h
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
+#include "stat.h"
 
 #define P2_8        0.00390625            /* 2^-8 */
 #define P2_15       3.051757812500000E-05 /* 2^-15 */
@@ -903,12 +904,13 @@ static int decode_glostr_eph(const uint8_t *buff, geph_t *geph)
     double tow,tod,tof,toe;
     int tk_h,tk_m,tk_s,tb,slot,week;
     int i=1,frn1,frn2,frn3,frn4;
+    int P1,P2,P3,P4,P,M,ln,Bn,NT;
 
     trace(4,"decode_glostr_eph:\n");
 
     /* frame 1 */
     frn1        =getbitu(buff,i, 4);           i+= 4+2;
-    /*P1          =*/(void)getbitu(buff,i, 2);           i+= 2;
+    P1          =getbitu(buff,i, 2);           i+= 2;
     tk_h        =getbitu(buff,i, 5);           i+= 5;
     tk_m        =getbitu(buff,i, 6);           i+= 6;
     tk_s        =getbitu(buff,i, 1)*30;        i+= 1;
@@ -918,7 +920,7 @@ static int decode_glostr_eph(const uint8_t *buff, geph_t *geph)
 
     /* frame 2 */
     frn2        =getbitu(buff,i, 4);           i+= 4;
-    int Bn      =getbitu(buff,i, 1);           i+= 1+2; /* MSB of Bn */
+    Bn          =getbitu(buff,i, 1);           i+= 1+2; /* MSB of Bn */
     P2          =getbitu(buff,i, 1);           i+= 1;
     tb          =getbitu(buff,i, 7);           i+= 7+5;
     geph_glo.vel[1]=getbitg(buff,i,24)*P2_20*1E3; i+=24;
@@ -927,10 +929,10 @@ static int decode_glostr_eph(const uint8_t *buff, geph_t *geph)
 
     /* frame 3 */
     frn3        =getbitu(buff,i, 4);           i+= 4;
-    /*P3          =*/(void)getbitu(buff,i, 1);           i+= 1;
+    P3          =getbitu(buff,i, 1);           i+= 1;
     geph_glo.gamn  =getbitg(buff,i,11)*P2_40;     i+=11+1;
-    /*P           =*/(void)getbitu(buff,i, 2);           i+= 2;
-    /*ln          =*/(void)getbitu(buff,i, 1);           i+= 1;
+    P           =getbitu(buff,i, 2);           i+= 2;
+    ln          =getbitu(buff,i, 1);           i+= 1;
     geph_glo.vel[2]=getbitg(buff,i,24)*P2_20*1E3; i+=24;
     geph_glo.acc[2]=getbitg(buff,i, 5)*P2_30*1E3; i+= 5;
     geph_glo.pos[2]=getbitg(buff,i,27)*P2_11*1E3; i+=27+4;
@@ -940,11 +942,11 @@ static int decode_glostr_eph(const uint8_t *buff, geph_t *geph)
     geph_glo.taun  =getbitg(buff,i,22)*P2_30;     i+=22;
     geph_glo.dtaun =getbitg(buff,i, 5)*P2_30;     i+= 5;
     geph_glo.age   =getbitu(buff,i, 5);           i+= 5+14;
-    /*P4          =*/(void)getbitu(buff,i, 1);           i+= 1;
+    P4          =getbitu(buff,i, 1);           i+= 1;
     geph_glo.sva   =getbitu(buff,i, 4);           i+= 4+3;
-    /*NT          =*/(void)getbitu(buff,i,11);           i+=11;
+    NT          =getbitu(buff,i,11);           i+=11;
     slot        =getbitu(buff,i, 5);           i+= 5;
-    /*M           =*/(void)getbitu(buff,i, 2);
+    M           =getbitu(buff,i, 2);
 
     if (frn1!=1||frn2!=2||frn3!=3||frn4!=4) {
         trace(3,"decode_glostr error: frn=%d %d %d %d\n",frn1,frn2,frn3,frn4);
@@ -1435,9 +1437,9 @@ extern int input_raw(raw_t *raw, int format, uint8_t data)
         case STRFMT_BINEX: return input_bnx  (raw,data);
         case STRFMT_RT17 : return input_rt17 (raw,data);
         case STRFMT_SEPT : return input_sbf  (raw,data);
-        case STRFMT_CMR  : return input_cmr  (raw,data);
-        case STRFMT_TERSUS: return input_tersus(raw,data);
-        case STRFMT_LEXR : return input_lexr (raw,data);
+        case STRFMT_CMR  : return 0; /* input_cmr not available - corrupted merge */
+        case STRFMT_TERSUS: return 0; /* input_tersus not available - corrupted merge */
+        case STRFMT_LEXR : return 0; /* input_lexr not available - receiver not compiled */
         case STRFMT_SIRF : return input_sirf (raw,data);
         case STRFMT_UNICORE : return input_unicore  (raw,data);
     }
@@ -1466,9 +1468,9 @@ extern int input_rawf(raw_t *raw, int format, FILE *fp)
         case STRFMT_BINEX: return input_bnxf  (raw,fp);
         case STRFMT_RT17 : return input_rt17f (raw,fp);
         case STRFMT_SEPT : return input_sbff  (raw,fp);
-        case STRFMT_CMR  : return input_cmrf  (raw,fp);
-        case STRFMT_TERSUS: return input_tersusf(raw,fp);
-        case STRFMT_LEXR : return input_lexrf (raw,fp);
+        /* case STRFMT_CMR  : return input_cmrf  (raw,fp); */  /* CMR file input not yet implemented */
+        case STRFMT_TERSUS: return -2; /* input_tersusf not available - corrupted merge */
+        case STRFMT_LEXR : return -2; /* input_lexrf not available - receiver not compiled */
         case STRFMT_SIRF : return input_sirff (raw,fp);
         case STRFMT_UNICORE : return input_unicoref  (raw,fp);
     }

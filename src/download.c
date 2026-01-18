@@ -121,6 +121,8 @@ static int cmp_str(const char *str1, const char *str2)
     return p!=NULL;
 }
 /* remote to local file path -------------------------------------------------*/
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wformat-truncation"
 static void remot2local(const char *remot, const char *dir, char *local)
 {
     char *p;
@@ -129,8 +131,9 @@ static void remot2local(const char *remot, const char *dir, char *local)
     else if ((p=strrchr(remot,'/'))) p++;
     else p=(char *)remot;
 
-    sprintf(local,"%s%c%s",dir,RTKLIB_FILEPATHSEP,p);
+    snprintf(local,4096,"%s%c%s",dir,RTKLIB_FILEPATHSEP,p);
 }
+#pragma GCC diagnostic pop
 /* test file existence -------------------------------------------------------*/
 static int exist_file(const char *local)
 {
@@ -188,7 +191,7 @@ static void free_path(paths_t *paths)
 static int add_path(paths_t *paths, const char *remot, const char *dir)
 {
     path_t *paths_path;
-    char local[1024];
+    char local[4096];
 
     if (paths->n>=paths->nmax) {
         if ((paths->nmax=paths->nmax<=0?1024:paths->nmax*2)>MAX_PATHS) {
@@ -565,7 +568,7 @@ static int test_local(gtime_t ts, gtime_t te, double ti, const char *path,
                       FILE *fp)
 {
     gtime_t time;
-    char remot[1024],dir_t[1024],local[1024],str[2048];
+    char remot[4096],dir_t[4096],local[4096],str[8192];
     // char remot_p[1024];
     int stat,abort=0;
 

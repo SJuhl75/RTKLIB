@@ -1,4 +1,4 @@
-include_directories(. ${CMAKE_SOURCE_DIR}/submodules/NeQuickJRC/src/lib/public)
+include_directories(. ${CMAKE_SOURCE_DIR}/submodules/NeQuickJRC/lib/include)
 set(LIBRARY_OUTPUT_PATH ${PROJECT_SOURCE_DIR}/lib)
 
 if(WIN32)
@@ -8,8 +8,7 @@ else()
 endif()
 
 if (GCC)
-    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=c99 -Wall -O3 -ansi -pedantic")
-    set(CMAKE_C_FLAGS "-Wno-unused-but-set-variable -Wno-format-overflow -Wno-unused-result -Wpointer-to-int-cast")
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -std=c99 -Wall -O3 -ansi -pedantic -Wno-unused-but-set-variable -Wno-format-overflow -Wno-unused-result -Wpointer-to-int-cast -Wno-format")
 endif()
 
 if ("${CMAKE_BUILD_TYPE}" STREQUAL "Release")
@@ -32,6 +31,7 @@ set(DIR_SRCS_RTKLIB_RCV
   rcv/nvs.c
   rcv/rt17.c
   rcv/septentrio.c
+  rcv/sirf.c
   rcv/skytraq.c
   rcv/swiftnav.c
   rcv/ublox.c
@@ -48,10 +48,10 @@ target_include_directories(rtklib
 )
 
 if(WIN32)
-  target_link_libraries(rtklib wsock32 ws2_32 winmm)
+  target_link_libraries(rtklib wsock32 ws2_32 winmm json-c nequick)
   add_definitions(-DWIN_DLL)
 else()
-  target_link_libraries(rtklib m pthread)
+  target_link_libraries(rtklib m pthread json-c nequick)
   add_definitions(-DDLL)
 endif()
 install(TARGETS rtklib RUNTIME DESTINATION lib)

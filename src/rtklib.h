@@ -28,7 +28,9 @@
 *           2013/03/28 1.10 rtklib ver.2.4.2
 *	    2019/10/28 1.12 readded SiRF
 *           2016/01/26 1.11 rtklib ver.2.4.3
-*           2020/11/30 1.11 rtklib ver.2.4.3 b34*-----------------------------------------------------------------------------*/
+*           2020/11/30 1.11 rtklib ver.2.4.3 b34
+*-----------------------------------------------------------------------------*/
+#pragma once
 #ifndef RTKLIB_H
 #define RTKLIB_H
 #include <stdio.h>
@@ -485,50 +487,31 @@ extern "C" {
 #define STR_UDPCLI   11                 /* stream type: UDP server */
 #define STR_MEMBUF   12                 /* stream type: memory buffer */
 
-#define MAXRCVFMT      14                 /* max number of receiver format */
-#define MAXRCVFMT    15                 /* max number of receiver format */
-#define MAXRCVFMT    16
-#define STRFMT_BINEX   10                 /* stream format: BINEX */
-#define STRFMT_BINEX 11                 /* stream format: BINEX */
-#define STRFMT_CMR   14                 /* stream format: CMR/CMR+ */
-#define STRFMT_CNAV  3                  /* stream format: ComNav */
-#define STRFMT_CRES    6                  /* stream format: Hemisphere */
-#define STRFMT_CRES  6                  /* stream format: Hemisphere */
-#define STRFMT_GW10  8                  /* stream format: Furuno GW10 */
-#define STRFMT_JAVAD   8                  /* stream format: JAVAD GRIL/GREIS */
-#define STRFMT_JAVAD 9                  /* stream format: JAVAD GRIL/GREIS */
-#define STRFMT_LEXR  16                 /* stream format: Furuno LPY-10000 */
-#define STRFMT_NMEA    19                 /* stream format: NMEA 0183 */
-#define STRFMT_NMEA  21                 /* stream format: NMEA 0183 */
-#define STRFMT_NVS     9                  /* stream format: NVS NVC08C */
-#define STRFMT_NVS   10                 /* stream format: NVS NVC08C */
-#define STRFMT_OEM4    2                  /* stream format: NovAtel OEMV/4 */
-#define STRFMT_OEM4  2                  /* stream format: NovAtel OEMV/4 */
-#define STRFMT_RINEX   15                 /* stream format: RINEX */
-#define STRFMT_RINEX 17                 /* stream format: RINEX */
-#define STRFMT_RNXCLK  17                /* stream format: RINEX CLK */
-#define STRFMT_RNXCLK 19                /* stream format: RINEX CLK */
-#define STRFMT_RT17    11                 /* stream format: Trimble RT17 */
-#define STRFMT_RT17  12                 /* stream format: Trimble RT17 */
+#define MAXRCVFMT      23                 /* max number of receiver format */
 #define STRFMT_RTCM2   0                  /* stream format: RTCM 2 */
-#define STRFMT_RTCM2 0                  /* stream format: RTCM 2 */
 #define STRFMT_RTCM3   1                  /* stream format: RTCM 3 */
-#define STRFMT_RTCM3 1                  /* stream format: RTCM 3 */
-#define STRFMT_SBAS    18                 /* stream format: SBAS messages */
-#define STRFMT_SBAS  20                 /* stream format: SBAS messages */
-#define STRFMT_SBP     5                  /* stream format: Swift Navigation SBP */
-#define STRFMT_SBP   5                  /* stream format: Swift Navigation SBP */
-#define STRFMT_SEPT    12                 /* stream format: Septentrio */
-#define STRFMT_SEPT  13                 /* stream format: Septentrio */
-#define STRFMT_SIRF  22			/* stream format: SiRF */
-#define STRFMT_SP3     16                 /* stream format: SP3 */
-#define STRFMT_SP3   18                 /* stream format: SP3 */
-#define STRFMT_STQ     7                  /* stream format: SkyTraq S1315F */
-#define STRFMT_STQ   7                  /* stream format: SkyTraq S1315F */
-#define STRFMT_TERSUS 15                /* stream format: TERSUS */
+#define STRFMT_OEM4    2                  /* stream format: NovAtel OEMV/4 */
+#define STRFMT_CNAV    3                  /* stream format: ComNav */
 #define STRFMT_UBX     4                  /* stream format: u-blox LEA-*T */
-#define STRFMT_UBX   4                  /* stream format: u-blox LEA-*T */
-#define STRFMT_UNICORE 14                /* stream format: UNICORE */
+#define STRFMT_SBP     5                  /* stream format: Swift Navigation SBP */
+#define STRFMT_CRES    6                  /* stream format: Hemisphere */
+#define STRFMT_STQ     7                  /* stream format: SkyTraq S1315F */
+#define STRFMT_GW10    8                  /* stream format: Furuno GW10 */
+#define STRFMT_JAVAD   9                  /* stream format: JAVAD GRIL/GREIS */
+#define STRFMT_NVS     10                 /* stream format: NVS NVC08C */
+#define STRFMT_BINEX   11                 /* stream format: BINEX */
+#define STRFMT_RT17    12                 /* stream format: Trimble RT17 */
+#define STRFMT_SEPT    13                 /* stream format: Septentrio */
+#define STRFMT_CMR     14                 /* stream format: CMR/CMR+ */
+#define STRFMT_TERSUS  15                 /* stream format: TERSUS */
+#define STRFMT_LEXR    16                 /* stream format: Furuno LPY-10000 */
+#define STRFMT_RINEX   17                 /* stream format: RINEX */
+#define STRFMT_SP3     18                 /* stream format: SP3 */
+#define STRFMT_RNXCLK  19                 /* stream format: RINEX CLK */
+#define STRFMT_SBAS    20                 /* stream format: SBAS messages */
+#define STRFMT_NMEA    21                 /* stream format: NMEA 0183 */
+#define STRFMT_SIRF    22                 /* stream format: SiRF */
+#define STRFMT_UNICORE 23                 /* stream format: UNICORE */
 #else
 #endif
 #ifndef EXTLEX
@@ -995,14 +978,10 @@ typedef struct {        /* solution type */
     uint8_t stat;       /* solution status (SOLQ_???) */
     uint8_t ns;         /* number of valid satellites */
     float age;          /* age of differential (s) */
-    float prev_ratio1;   /* previous initial AR ratio factor for validation */
     float prev_ratio1;  /* previous initial AR ratio factor for validation */
-    float prev_ratio2;   /* previous final AR ratio factor for validation */
     float prev_ratio2;  /* previous final AR ratio factor for validation */
-    float ratio;        /* AR ratio factor for valiation */
     float ratio;        /* AR ratio factor for validation */
     float ratio_pr;	/* F-Check Probability */
-    float thres;        /* AR ratio threshold for valiation */
     float thres;        /* AR ratio threshold for validation */
     int refstationid;   /* ref station ID */} sol_t;
 
@@ -1328,6 +1307,7 @@ typedef struct {        /* RTK control/result type */
     obsd_t intpres_obsb[MAXOBS]; // Time interpolation of residuals, previous base observations.
     prcopt_t opt;       /* processing options */
     ssat_t ssat[MAXSAT]; /* satellite status */
+} rtk_t;
 
 typedef struct {        /* receiver raw data control type */
     gtime_t time;       /* message time */
@@ -1452,9 +1432,9 @@ typedef struct {        /* RTK server type */
     double bl_reset;    /* baseline length to reset (km) */
     char jsonpath[MAXSTRPATH]; /* postion json path */
     int hatchep;	/* number of epochs for hatch smoothing filter 0 to disable */
-    lock_t lock;        /* lock flag */
+    rtklib_lock_t lock; /* lock flag */
     pcvs_t pcvsr;       // Receiver antenna parameters.
-    rtklib_lock_t lock; /* lock flag */} rtksvr_t;
+} rtksvr_t;
 
 typedef struct {        /* GIS data point type */
     double pos[3];      /* point data {lat,lon,height} (rad,m) */
@@ -1814,34 +1794,24 @@ EXPORT void free_rt17 (raw_t *raw);
 EXPORT void free_sbf  (raw_t *raw);
 
 EXPORT int input_bnx   (raw_t *raw, uint8_t data);
-EXPORT int input_bnx   (raw_t *raw, unsigned char data);
-EXPORT int input_cmr   (raw_t *raw, unsigned char data);
+EXPORT int input_bnx   (raw_t *raw, uint8_t data);
+EXPORT int input_cmr   (raw_t *raw, uint8_t data);
 EXPORT int input_cnav  (raw_t *raw, uint8_t data);
-EXPORT int input_cnav  (raw_t *raw, unsigned char data);
 EXPORT int input_cres  (raw_t *raw, uint8_t data);
-EXPORT int input_cres  (raw_t *raw, unsigned char data);
-EXPORT int input_gw10  (raw_t *raw, unsigned char data);
+EXPORT int input_gw10  (raw_t *raw, uint8_t data);
 EXPORT int input_javad (raw_t *raw, uint8_t data);
-EXPORT int input_javad (raw_t *raw, unsigned char data);
-EXPORT int input_lexr  (raw_t *raw, unsigned char data);
+EXPORT int input_lexr  (raw_t *raw, uint8_t data);
 EXPORT int input_nvs   (raw_t *raw, uint8_t data);
-EXPORT int input_nvs   (raw_t *raw, unsigned char data);
 EXPORT int input_oem4  (raw_t *raw, uint8_t data);
-EXPORT int input_oem4  (raw_t *raw, unsigned char data);
 EXPORT int input_rt17  (raw_t *raw, uint8_t data);
-EXPORT int input_rt17  (raw_t *raw, unsigned char data);
 EXPORT int input_sbf   (raw_t *raw, uint8_t data);
-EXPORT int input_sbf   (raw_t *raw, unsigned char data);
 EXPORT int input_sbp   (raw_t *raw, uint8_t data);
-EXPORT int input_sbp   (raw_t *raw, unsigned char data);
-EXPORT int input_sirf  (raw_t *raw, unsigned char data);
+EXPORT int input_sirf  (raw_t *raw, uint8_t data);
 EXPORT int input_stq   (raw_t *raw, uint8_t data);
-EXPORT int input_stq   (raw_t *raw, unsigned char data);
 EXPORT int input_tersus(raw_t *raw, uint8_t data);
-EXPORT int input_tersus(raw_t *raw, unsigned char data);
 EXPORT int input_ubx   (raw_t *raw, uint8_t data);
-EXPORT int input_ubx   (raw_t *raw, unsigned char data);
-EXPORT int input_unicore(raw_t *raw, uint8_t data);EXPORT int input_oem4f (raw_t *raw, FILE *fp);
+EXPORT int input_unicore(raw_t *raw, uint8_t data);
+EXPORT int input_oem4f (raw_t *raw, FILE *fp);
 EXPORT int input_cnavf (raw_t *raw, FILE *fp);
 EXPORT int input_ubxf  (raw_t *raw, FILE *fp);
 EXPORT int input_sbpf  (raw_t *raw, FILE *fp);
