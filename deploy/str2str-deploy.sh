@@ -29,7 +29,11 @@ if ! flock -n 9; then
     exit 0
 fi
 
-[ -f "$DROP" ] || die "Drop-Datei fehlt: $DROP"
+# Datei kann kurzzeitig fehlen (z. B. waehrend eines Builds) - kein Fehler.
+if [ ! -f "$DROP" ]; then
+    log "Drop-Datei fehlt ($DROP), warte auf naechsten Lauf"
+    exit 0
+fi
 
 new_sha="$(sha256sum "$DROP" | awk '{print $1}')"
 if [ -f "$STATEDIR/current.sha256" ] &&

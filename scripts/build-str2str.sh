@@ -14,6 +14,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+BUILD_DIR_EXPLICIT="${BUILD_DIR:-}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build-str2str}"
 JOBS="${JOBS:-$(nproc)}"
 STATIC=0
@@ -35,10 +36,20 @@ done
 TARGET="str2str"
 [ "$STATIC" = 1 ] && TARGET="str2str_static"
 
+# Docker-Build bekommt ein eigenes Verzeichnis: der CMake-Cache enthaelt
+# absolute Pfade (/src im Container vs. /opt/GitHub/... auf dem Host).
+if [ "$JAMMY" = 1 ] && [ -z "$BUILD_DIR_EXPLICIT" ]; then
+    BUILD_DIR="$ROOT/build-jammy"
+fi
+
 case "$BUILD_DIR" in
     "$ROOT"/*) REL_BUILD="${BUILD_DIR#"$ROOT"/}" ;;
     *) echo "FEHLER: BUILD_DIR muss unter $ROOT liegen" >&2; exit 2 ;;
 esac
+
+# Ziel entfernen: sonst haelt CMake ein vorhandenes (evtl. manipuliertes)
+# Binary fuer aktuell und linkt nicht neu.
+rm -f "$ROOT/bin/$TARGET"
 
 # --- Variante 1: Build im ubuntu:22.04-Container (glibc 2.35) ----------------
 if [ "$JAMMY" = 1 ]; then
@@ -54,7 +65,7 @@ if [ "$JAMMY" = 1 ]; then
         set -e
         export DEBIAN_FRONTEND=noninteractive
         # Minimal-Image hat nur 'main'; universe fuer BLAS/LAPACK ergaenzen
-        sed -i 's/^deb \(.*\) main restricted\$/deb \1 main restricted universe/' /etc/apt/sources.list || true
+        sed -i '/^deb /{/universe/!s/ main restricted$/ main restricted universe/}' /etc/apt/sources.list || true
         apt-get -o Acquire::ForceIPv4=true update -qq
         apt-get -o Acquire::ForceIPv4=true install -y -qq \
             build-essential cmake libjson-c-dev libblas-dev liblapack-dev >/dev/null
