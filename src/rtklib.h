@@ -994,11 +994,15 @@ typedef struct {        /* solution status buffer type */
     solstat_t *data;    /* solution status data */
 } solstatbuf_t;
 
+/* global debug flag for RTCM decoding */
+extern int rtcm_debug_enabled;
+
 typedef struct {        /* RTCM control struct type */
     int staid;          /* station id */
     int stah;           /* station health */
     int seqno;          /* sequence number for rtcm 2 or iods msm */
     int outtype;        /* output message type */
+    int stream_idx;     /* stream index (0=rover, 1=base, 2=corr) */
     gtime_t time;       /* message time */
     gtime_t time_s;     /* message start time */
     obs_t obs;          /* observation data (uncorrected) */

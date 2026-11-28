@@ -47,6 +47,9 @@
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
 
+/* global debug flag for RTCM decoding (default: off) */
+int rtcm_debug_enabled = 0;
+
 /* function prototypes -------------------------------------------------------*/
 extern int decode_rtcm2(rtcm_t *rtcm);
 extern int decode_rtcm3(rtcm_t *rtcm);
@@ -295,8 +298,11 @@ extern int input_rtcm3(rtcm_t *rtcm, uint8_t data)
     rtcm->nbyte=0;
     
     /* check parity */
-    if (rtk_crc24q(rtcm->buff,rtcm->len)!=getbitu(rtcm->buff,rtcm->len*8,24)) {
-        trace(2,"rtcm3 parity error: len=%d\n",rtcm->len);
+    uint32_t crc_calc = rtk_crc24q(rtcm->buff,rtcm->len);
+    uint32_t crc_in_msg = getbitu(rtcm->buff,rtcm->len*8,24);
+    trace(2,"[DEBUG-CRC] len=%d crc_calc=0x%06X crc_in_msg=0x%06X match=%d\n",rtcm->len,crc_calc,crc_in_msg,crc_calc==crc_in_msg);
+    if (crc_calc!=crc_in_msg) {
+        trace(2,"rtcm3 parity error: len=%d crc_calc=0x%06X crc_in_msg=0x%06X\n",rtcm->len,crc_calc,crc_in_msg);
         return 0;
     }
     rtcm->nbyte_invalid=0; /* no error, so clear invalid_byte count */

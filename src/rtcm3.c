@@ -346,7 +346,33 @@ static int decode_type1002(rtcm_t *rtcm)
         rtcm->obs.data[index].LLI[0]=lossoflock(rtcm,sat,0,lock1);
         rtcm->obs.data[index].SNR[0]=snratio(cnr1*0.25);
         rtcm->obs.data[index].code[0]=code?CODE_L1P:CODE_L1C;
+        
+        /* DEBUG: Print decoded observation with stream source (if enabled) */
+        extern int rtcm_debug_enabled;
+        if (rtcm_debug_enabled) {
+            const char *stream_name = (rtcm->stream_idx == 0) ? "ROVER" : 
+                                     (rtcm->stream_idx == 1) ? "BASE" : "CORR";
+            printf("[RTCM-DEC-%s] MT1002: sat=%3d prn=%2d P1=%.3fm L1=%.3fcyc CNR=%.1fdBHz lock=%3d code=%s\n",
+                   stream_name, sat, prn, pr1, rtcm->obs.data[index].L[0], cnr1*0.25, lock1,
+                   code?"L1P":"L1C");
+            fflush(stdout);
+        }
     }
+    
+    /* DEBUG: Show remaining bits after MT1002 decode (if enabled) */
+    extern int rtcm_debug_enabled;
+    if (rtcm_debug_enabled) {
+        int bits_total = rtcm->len * 8;
+        int bits_used = i;
+        int bits_remaining = bits_total - bits_used;
+        const char *stream_name = (rtcm->stream_idx == 0) ? "ROVER" : 
+                                 (rtcm->stream_idx == 1) ? "BASE" : "CORR";
+        printf("[RTCM-DEC-%s] MT1002: nsat=%d, bits_used=%d/%d, bits_remaining=%d (%s)\n",
+               stream_name, nsat, bits_used, bits_total, bits_remaining,
+               bits_remaining > 126 ? "WARNING: Extra satellite data?" : "OK");
+        fflush(stdout);
+    }
+    
     return sync?0:1;
 }
 /* decode type 1003: L1&L2 gps rtk observables -------------------------------*/
@@ -621,6 +647,14 @@ static int decode_type1010(rtcm_t *rtcm)
 
     if ((nsat=decode_head1009(rtcm,&sync))<0) return -1;
 
+    /* DEBUG: MT1010 header info (tunable via dbg command) */
+    extern int rtcm_debug_enabled;
+    if (rtcm_debug_enabled) {
+        printf("[RTCM-DEC-ROVER] MT1010: nsat=%d sync=%d time=%.3f obs.n=%d obsflag=%d\n",
+                nsat,sync,rtcm->time.time+rtcm->time.sec,rtcm->obs.n,rtcm->obsflag);
+        fflush(stdout);
+    }
+
     for (j=0;j<nsat&&i+79<=rtcm->len*8;j++) {
         prn  =getbitu(rtcm->buff,i, 6); i+= 6;
         code =getbitu(rtcm->buff,i, 1); i+= 1;
@@ -630,27 +664,73 @@ static int decode_type1010(rtcm_t *rtcm)
         lock1=getbitu(rtcm->buff,i, 7); i+= 7;
         amb  =getbitu(rtcm->buff,i, 7); i+= 7;
         cnr1 =getbitu(rtcm->buff,i, 8); i+= 8;
+        
+        if (rtcm_debug_enabled) {
+            printf("[RTCM-DEC-ROVER] MT1010: sat=R%02d prn=%d code=%d fcn=%d(raw=%d) pr1=%u ppr1=%d lock=%d amb=%d cnr=%.1f\n",
+                    prn,prn,code,fcn-7,fcn,pr1,ppr1,lock1,amb,cnr1*0.25);
+            fflush(stdout);
+        }
+        
         if (!(sat=satno(sys,prn))) {
             trace(2,"rtcm3 1010 satellite number error: prn=%d\n",prn);
+            if (rtcm_debug_enabled) {
+                printf("[RTCM-DEC-ROVER] MT1010 ERROR: prn=%d -> sat number error\n",prn);
+                fflush(stdout);
+            }
             continue;
         }
         if (!rtcm->nav.glo_fcn[prn-1]) {
             rtcm->nav.glo_fcn[prn-1]=fcn-7+8; /* fcn+8 */
+            if (rtcm_debug_enabled) {
+                printf("[RTCM-DEC-ROVER] MT1010: set glo_fcn[%d]=%d\n",prn-1,fcn-7+8);
+                fflush(stdout);
+            }
         }
+        
         tt=timediff(rtcm->obs.data[0].time,rtcm->time);
-        if (fabs(tt)>1E-9) rtcm->obs.n=rtcm->obsflag=0;
-        if ((index=obsindex(&rtcm->obs,rtcm->time,sat))<0) continue;
+        if (rtcm_debug_enabled) {
+            printf("[RTCM-DEC-ROVER] MT1010: time check: obs[0].time=%.6f rtcm->time=%.6f diff=%.9f (threshold=1E-9)\n",
+                    rtcm->obs.data[0].time.time+rtcm->obs.data[0].time.sec,
+                    rtcm->time.time+rtcm->time.sec,tt);
+            fflush(stdout);
+        }
+        
+        if (fabs(tt)>1E-9) {
+            if (rtcm_debug_enabled) {
+                printf("[RTCM-DEC-ROVER] MT1010 WARNING: TIME MISMATCH %.9f > 1E-9 -> RESET obs (n=%d->0)\n",tt,rtcm->obs.n);
+                fflush(stdout);
+            }
+            rtcm->obs.n=rtcm->obsflag=0;
+        }
+        if ((index=obsindex(&rtcm->obs,rtcm->time,sat))<0) {
+            trace(2,"rtcm3 1010 obsindex error: sat=%d prn=%d\n",sat,prn);
+            if (rtcm_debug_enabled) {
+                printf("[RTCM-DEC-ROVER] MT1010 ERROR: obsindex failed for sat=%d (prn=%d)\n",sat,prn);
+                fflush(stdout);
+            }
+            continue;
+        }
         pr1=pr1*0.02+amb*PRUNIT_GLO;
         rtcm->obs.data[index].P[0]=pr1;
 
         if (ppr1!=(int)0xFFF80000) {
             freq1=code2freq(SYS_GLO,CODE_L1C,fcn-7);
+            if (rtcm_debug_enabled) {
+                printf("[RTCM-DEC-ROVER] MT1010: sat=R%02d fcn=%d freq=%.0f Hz\n",prn,fcn-7,freq1);
+                fflush(stdout);
+            }
             cp1=adjcp(rtcm,sat,0,ppr1*0.0005*freq1/CLIGHT);
             rtcm->obs.data[index].L[0]=pr1*freq1/CLIGHT+cp1;
         }
         rtcm->obs.data[index].LLI[0]=lossoflock(rtcm,sat,0,lock1);
         rtcm->obs.data[index].SNR[0]=snratio(cnr1*0.25);
         rtcm->obs.data[index].code[0]=code?CODE_L1P:CODE_L1C;
+        
+        if (rtcm_debug_enabled) {
+            printf("[RTCM-DEC-ROVER] MT1010: sat=R%02d P[0]=%.1f L[0]=%.1f SNR=%d (idx=%d)\n",
+                    prn,rtcm->obs.data[index].P[0],rtcm->obs.data[index].L[0],rtcm->obs.data[index].SNR[0],index);
+            fflush(stdout);
+        }
     }
     return sync?0:1;
 }
@@ -1575,7 +1655,7 @@ static int decode_ssr1(rtcm_t *rtcm, int sys, int subtype)
         case SYS_QZS: np=4; ni= 8; nj= 0; offp=192; break;
         case SYS_CMP: np=6; ni=10; nj=24; offp=  1; break;
         case SYS_SBS: np=6; ni= 9; nj=24; offp=120; break;
-        default: return sync?0:10;
+        default: return sync?10:0;
     }
     if (subtype>0) { /* IGS SSR */
         np=6; ni=8; nj=0;
@@ -1610,7 +1690,7 @@ static int decode_ssr1(rtcm_t *rtcm, int sys, int subtype)
         }
         rtcm->ssr[sat-1].update=1;
     }
-    return sync?0:10;
+    return sync?10:0;
 }
 /* decode SSR 2: clock corrections -------------------------------------------*/
 static int decode_ssr2(rtcm_t *rtcm, int sys, int subtype)
@@ -1631,7 +1711,7 @@ static int decode_ssr2(rtcm_t *rtcm, int sys, int subtype)
         case SYS_QZS: np=4; offp=192; break;
         case SYS_CMP: np=6; offp=  1; break;
         case SYS_SBS: np=6; offp=120; break;
-        default: return sync?0:10;
+        default: return sync?10:0;
     }
     if (subtype>0) { /* IGS SSR */
         np=6;
@@ -1657,7 +1737,7 @@ static int decode_ssr2(rtcm_t *rtcm, int sys, int subtype)
         }
         rtcm->ssr[sat-1].update=1;
     }
-    return sync?0:10;
+    return sync?10:0;
 }
 /* decode SSR 3: satellite code biases ---------------------------------------*/
 static int decode_ssr3(rtcm_t *rtcm, int sys, int subtype)
@@ -1679,7 +1759,7 @@ static int decode_ssr3(rtcm_t *rtcm, int sys, int subtype)
         case SYS_QZS: np=4; offp=192; sigs=ssr_sig_qzs; break;
         case SYS_CMP: np=6; offp=  1; sigs=ssr_sig_cmp; break;
         case SYS_SBS: np=6; offp=120; sigs=ssr_sig_sbs; break;
-        default: return sync?0:10;
+        default: return sync?10:0;
     }
     if (subtype>0) { /* IGS SSR */
         np=6;
@@ -1714,7 +1794,7 @@ static int decode_ssr3(rtcm_t *rtcm, int sys, int subtype)
         }
         rtcm->ssr[sat-1].update=1;
     }
-    return sync?0:10;
+    return sync?10:0;
 }
 /* decode SSR 4: combined orbit and clock corrections ------------------------*/
 static int decode_ssr4(rtcm_t *rtcm, int sys, int subtype)
@@ -1735,7 +1815,7 @@ static int decode_ssr4(rtcm_t *rtcm, int sys, int subtype)
         case SYS_QZS: np=4; ni= 8; nj= 0; offp=192; break;
         case SYS_CMP: np=6; ni=10; nj=24; offp=  1; break;
         case SYS_SBS: np=6; ni= 9; nj=24; offp=120; break;
-        default: return sync?0:10;
+        default: return sync?10:0;
     }
     if (subtype>0) { /* IGS SSR */
         np=6; ni=8; nj=0;
@@ -1775,7 +1855,7 @@ static int decode_ssr4(rtcm_t *rtcm, int sys, int subtype)
         }
         rtcm->ssr[sat-1].update=1;
     }
-    return sync?0:10;
+    return sync?10:0;
 }
 /* decode SSR 5: URA ---------------------------------------------------------*/
 static int decode_ssr5(rtcm_t *rtcm, int sys, int subtype)
@@ -1796,7 +1876,7 @@ static int decode_ssr5(rtcm_t *rtcm, int sys, int subtype)
         case SYS_QZS: np=4; offp=192; break;
         case SYS_CMP: np=6; offp=  1; break;
         case SYS_SBS: np=6; offp=120; break;
-        default: return sync?0:10;
+        default: return sync?10:0;
     }
     if (subtype>0) { /* IGS SSR */
         np=6;
@@ -1817,7 +1897,7 @@ static int decode_ssr5(rtcm_t *rtcm, int sys, int subtype)
         rtcm->ssr[sat-1].ura=ura;
         rtcm->ssr[sat-1].update=1;
     }
-    return sync?0:10;
+    return sync?10:0;
 }
 /* decode SSR 6: high rate clock correction ----------------------------------*/
 static int decode_ssr6(rtcm_t *rtcm, int sys, int subtype)
@@ -1838,7 +1918,7 @@ static int decode_ssr6(rtcm_t *rtcm, int sys, int subtype)
         case SYS_QZS: np=4; offp=192; break;
         case SYS_CMP: np=6; offp=  1; break;
         case SYS_SBS: np=6; offp=120; break;
-        default: return sync?0:10;
+        default: return sync?10:0;
     }
     if (subtype>0) { /* IGS SSR */
         np=6;
@@ -1859,7 +1939,7 @@ static int decode_ssr6(rtcm_t *rtcm, int sys, int subtype)
         rtcm->ssr[sat-1].hrclk=hrclk;
         rtcm->ssr[sat-1].update=1;
     }
-    return sync?0:10;
+    return sync?10:0;
 }
 /* decode SSR 7 message header -----------------------------------------------*/
 static int decode_ssr7_head(rtcm_t *rtcm, int sys, int subtype, int *sync,
@@ -1921,7 +2001,7 @@ static int decode_ssr7(rtcm_t *rtcm, int sys, int subtype)
         case SYS_GAL: np=6; offp=  0; sigs=ssr_sig_gal; break;
         case SYS_QZS: np=4; offp=192; sigs=ssr_sig_qzs; break;
         case SYS_CMP: np=6; offp=  1; sigs=ssr_sig_cmp; break;
-        default: return sync?0:10;
+        default: return sync?10:0;
     }
     if (subtype>0) { /* IGS SSR */
         np=6;

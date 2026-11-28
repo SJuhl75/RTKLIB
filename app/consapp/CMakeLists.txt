@@ -20,7 +20,7 @@ install(TARGETS pos2kml RUNTIME DESTINATION bin)
 
 # add executables only supported on unix-like systems
 if (UNIX)
-  add_executable(rtkrcv rtkrcv/rtkrcv.c rtkrcv/vt.c)
+  add_executable(rtkrcv rtkrcv/rtkrcv.c rtkrcv/vt.c rtkrcv/ntrip_eph_monitor.c)
   target_link_libraries(rtkrcv rtklib nequick pthread)
   install(TARGETS rtkrcv RUNTIME DESTINATION bin)
 

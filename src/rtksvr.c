@@ -408,6 +408,7 @@ static int decoderaw(rtksvr_t *svr, int index)
             ephset=svr->rtcm[index].ephset;
         }
         else if (svr->format[index]==STRFMT_RTCM3) {
+            svr->rtcm[index].stream_idx = index;  /* Set stream index (0=rover, 1=base, 2=corr) */
             ret=input_rtcm3(svr->rtcm+index,svr->buff[index][i]);
             if (svr->rtcm[index].nbyte_invalid!=0) {    /* If last message had error: */
                 i-=svr->rtcm[index].nbyte_invalid-1;      /* rewind to last preamble+1 */
@@ -807,12 +808,14 @@ extern int rtksvrinit(rtksvr_t *svr)
     memset(&svr->nav,0,sizeof(nav_t));
     memset(&svr->obs,0,sizeof(svr->obs));
     if (!(svr->nav.eph =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*4 ))||
+        !(svr->nav.geph=(geph_t *)malloc(sizeof(geph_t)*MAXPRNGLO*2))||
         !(svr->nav.seph=(seph_t *)malloc(sizeof(seph_t)*NSATSBS*2))) {
         tracet(1,"rtksvrinit: malloc error\n");
         rtksvrfree(svr);
         return 0;
     }
     for (i=0;i<MAXSAT*4 ;i++) svr->nav.eph [i]=eph0;
+    for (i=0;i<MAXPRNGLO*2;i++) svr->nav.geph[i].tof=time0;
     for (i=0;i<NSATSBS*2;i++) svr->nav.seph[i]=seph0;
     svr->nav.n =svr->nav.nmax =MAXSAT *4;
     svr->nav.ns=svr->nav.nsmax=NSATSBS*2;

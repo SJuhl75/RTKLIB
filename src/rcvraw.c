@@ -903,12 +903,13 @@ static int decode_glostr_eph(const uint8_t *buff, geph_t *geph)
     double tow,tod,tof,toe;
     int tk_h,tk_m,tk_s,tb,slot,week;
     int i=1,frn1,frn2,frn3,frn4;
+    int P1,P2,P3,P4,P,M,Bn,ln;
 
     trace(4,"decode_glostr_eph:\n");
 
     /* frame 1 */
     frn1        =getbitu(buff,i, 4);           i+= 4+2;
-    /*P1          =*/(void)getbitu(buff,i, 2);           i+= 2;
+    P1          =getbitu(buff,i, 2);           i+= 2;
     tk_h        =getbitu(buff,i, 5);           i+= 5;
     tk_m        =getbitu(buff,i, 6);           i+= 6;
     tk_s        =getbitu(buff,i, 1)*30;        i+= 1;
@@ -918,7 +919,7 @@ static int decode_glostr_eph(const uint8_t *buff, geph_t *geph)
 
     /* frame 2 */
     frn2        =getbitu(buff,i, 4);           i+= 4;
-    int Bn      =getbitu(buff,i, 1);           i+= 1+2; /* MSB of Bn */
+    Bn      =getbitu(buff,i, 1);           i+= 1+2; /* MSB of Bn */
     P2          =getbitu(buff,i, 1);           i+= 1;
     tb          =getbitu(buff,i, 7);           i+= 7+5;
     geph_glo.vel[1]=getbitg(buff,i,24)*P2_20*1E3; i+=24;
@@ -927,10 +928,10 @@ static int decode_glostr_eph(const uint8_t *buff, geph_t *geph)
 
     /* frame 3 */
     frn3        =getbitu(buff,i, 4);           i+= 4;
-    /*P3          =*/(void)getbitu(buff,i, 1);           i+= 1;
+    P3          =getbitu(buff,i, 1);           i+= 1;
     geph_glo.gamn  =getbitg(buff,i,11)*P2_40;     i+=11+1;
-    /*P           =*/(void)getbitu(buff,i, 2);           i+= 2;
-    /*ln          =*/(void)getbitu(buff,i, 1);           i+= 1;
+    P           =getbitu(buff,i, 2);           i+= 2;
+    ln          =getbitu(buff,i, 1);           i+= 1;
     geph_glo.vel[2]=getbitg(buff,i,24)*P2_20*1E3; i+=24;
     geph_glo.acc[2]=getbitg(buff,i, 5)*P2_30*1E3; i+= 5;
     geph_glo.pos[2]=getbitg(buff,i,27)*P2_11*1E3; i+=27+4;
@@ -940,11 +941,11 @@ static int decode_glostr_eph(const uint8_t *buff, geph_t *geph)
     geph_glo.taun  =getbitg(buff,i,22)*P2_30;     i+=22;
     geph_glo.dtaun =getbitg(buff,i, 5)*P2_30;     i+= 5;
     geph_glo.age   =getbitu(buff,i, 5);           i+= 5+14;
-    /*P4          =*/(void)getbitu(buff,i, 1);           i+= 1;
+    P4          =getbitu(buff,i, 1);           i+= 1;
     geph_glo.sva   =getbitu(buff,i, 4);           i+= 4+3;
-    /*NT          =*/(void)getbitu(buff,i,11);           i+=11;
+    (void)getbitu(buff,i,11);           i+=11;
     slot        =getbitu(buff,i, 5);           i+= 5;
-    /*M           =*/(void)getbitu(buff,i, 2);
+    M           =getbitu(buff,i, 2);
 
     if (frn1!=1||frn2!=2||frn3!=3||frn4!=4) {
         trace(3,"decode_glostr error: frn=%d %d %d %d\n",frn1,frn2,frn3,frn4);
@@ -1306,6 +1307,7 @@ extern int init_raw(raw_t *raw, int format)
     gtime_t time0={0};
     obsd_t data0={{0}};
     eph_t  eph0 ={0,-1,-1};
+    geph_t geph0={0};
     alm_t  alm0 ={0,-1};
     seph_t seph0={0};
     sbsmsg_t sbsmsg0={0};
@@ -1349,6 +1351,7 @@ extern int init_raw(raw_t *raw, int format)
         !(raw->obuf.data=(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
         !(raw->nav.eph  =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*2))||
         !(raw->nav.alm  =(alm_t  *)malloc(sizeof(alm_t )*MAXSAT))||
+        !(raw->nav.geph =(geph_t *)malloc(sizeof(geph_t)*MAXPRNGLO*2))||
         !(raw->nav.seph =(seph_t *)malloc(sizeof(seph_t)*NSATSBS*2))) {
         free_raw(raw);
         return 0;
@@ -1357,11 +1360,13 @@ extern int init_raw(raw_t *raw, int format)
     raw->obuf.n=0;
     raw->nav.n =raw->nav.nmax =MAXSAT*2;
     raw->nav.na=raw->nav.namax=MAXSAT;
+    raw->nav.ng=raw->nav.ngmax=MAXPRNGLO*2;
     raw->nav.ns=raw->nav.nsmax=NSATSBS*2;
     for (i=0;i<MAXOBS   ;i++) raw->obs.data [i]=data0;
     for (i=0;i<MAXOBS   ;i++) raw->obuf.data[i]=data0;
     for (i=0;i<MAXSAT*2 ;i++) raw->nav.eph  [i]=eph0;
     for (i=0;i<MAXSAT   ;i++) raw->nav.alm  [i]=alm0;
+    for (i=0;i<MAXPRNGLO*2;i++) raw->nav.geph [i]=geph0;
     for (i=0;i<NSATSBS*2;i++) raw->nav.seph [i]=seph0;
     raw->sta.name[0]=raw->sta.markerno[0]=raw->sta.markertype[0]='\0';
     raw->sta.observer[0]=raw->sta.agency[0]='\0';

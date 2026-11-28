@@ -41,6 +41,7 @@
 #include <signal.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <time.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <sys/time.h>
@@ -52,6 +53,7 @@
 #include <errno.h>
 #include "rtklib.h"
 #include "vt.h"
+#include "ntrip_eph_monitor.h"
 
 #define PRGNAME     "rtkrcv"            /* program name */
 #define CMDPROMPT   "rtkrcv> "          /* command prompt */
@@ -84,6 +86,7 @@ typedef struct {                       /* console type */
 /* global variables ----------------------------------------------------------*/
 static rtksvr_t svr;                    /* rtk server struct */
 static stream_t moni;                   /* monitor stream */
+static ntrip_eph_mon_t eph_mon = {0};  /* NTRIP ephemeris monitor */
 
 static int intflg       =0;             /* interrupt flag (2:shutdown) */
 
@@ -120,6 +123,12 @@ static int keepalive    =0;             /* keep alive flag */
 static int start        =0;             /* auto start */
 static int fswapmargin  =30;            /* file swap margin (s) */
 static char sta_name[256]="";           /* station name */
+
+/* satellite stream server ---------------------------------------------------*/
+static int sat_stream_sock=-1;          /* satellite stream server socket */
+static int sat_stream_port=0;           /* satellite stream port number */
+static pthread_t sat_stream_thread;     /* satellite stream thread */
+static int sat_stream_run=0;            /* satellite stream running flag */
 
 static prcopt_t prcopt;                 /* processing options */
 static solopt_t solopt[2]={{0}};        /* solution options */
@@ -161,6 +170,10 @@ static const char *helptxt[]={
     "load [file]           : load options from file",
     "save [file]           : save options to file",
     "log [file|off]        : start/stop log to file",
+    "nve                   : show ephemeris from stream",
+    "nva                   : show receiver vs stream ephemeris",
+    "nvq                   : show ephemeris quality metrics",
+    "zss                   : show stream status/statistics",
     "help|? [path]         : print help",
     "exit|ctr-D            : logout console (only for telnet)",
     "shutdown              : shutdown rtk server",
@@ -767,6 +780,12 @@ static void prstatus(vt_t *vt)
         }
         vt_printf(vt,"%-15s %-9s: %s\n","# of rtcm messages",type[i],s);
     }
+    /* Display NTRIP ephemeris monitor status */
+    {
+        char eph_status[256];
+        ntrip_eph_mon_status(&eph_mon, eph_status, sizeof(eph_status));
+        vt_printf(vt,"%-28s: %s\n","ntrip eph stream",eph_status);
+    }
     vt_printf(vt,"%-28s: %s\n","solution status",sol[rtkstat]);
     time2str(rtk->sol.time,tstr,9);
     vt_printf(vt,"%-28s: %s\n","time of receiver clock rover",rtk->sol.time.time?tstr:"-");
@@ -830,7 +849,7 @@ static void prstatus(vt_t *vt)
 static void prsatellite(vt_t *vt, int nf)
 {
     double az,el;
-    char id[8];
+    char id[8], tstr[64];
     int i,j,fix,frq[]={1,2,5,7,8,6};
     
     trace(4,"prsatellite:\n");
@@ -840,7 +859,13 @@ static void prsatellite(vt_t *vt, int nf)
 
     rtksvrlock(&svr);
     *rtk=svr.rtk;
+    gtime_t sol_time = svr.rtk.sol.time;
     rtksvrunlock(&svr);
+    
+    /* Print solution time */
+    time2str(sol_time, tstr, 1);
+    vt_printf(vt,"\nSolution time: %s\n", tstr);
+    
     if (nf<=0||nf>NFREQ) nf=NFREQ;
     vt_printf(vt,"\n%s%3s %2s %5s %4s",ESC_BOLD,"SAT","C1","Az","El");
     for (j=0;j<nf;j++) vt_printf(vt," L%d"    ,frq[j]);
@@ -1441,6 +1466,653 @@ static void cmd_log(char **args, int narg, vt_t *vt)
     }
     vt_printf(vt,"log on: %s\n",args[1]);
 }
+/* debug command -------------------------------------------------------------*/
+static void cmd_debug(char **args, int narg, vt_t *vt)
+{
+    extern int rtcm_debug_enabled;
+    
+    trace(3,"cmd_debug:\n");
+    
+    if (narg < 2) {
+        vt_printf(vt,"%-28s: %s\n","rtcm debug output",
+                  rtcm_debug_enabled?"on":"off");
+        return;
+    }
+    
+    if (!strcmp(args[1],"on")) {
+        rtcm_debug_enabled = 1;
+        vt_printf(vt,"rtcm debug output enabled\n");
+    }
+    else if (!strcmp(args[1],"off")) {
+        rtcm_debug_enabled = 0;
+        vt_printf(vt,"rtcm debug output disabled\n");
+    }
+    else {
+        vt_printf(vt,"invalid argument: %s (use 'on' or 'off')\n",args[1]);
+    }
+}
+/* ZSS ephemeris stream status command ----------------------------------------*/
+static void cmd_zss(char **args, int narg, vt_t *vt)
+{
+    ntrip_zss_status_t status;
+    
+    trace(3,"cmd_zss:\n");
+    
+    /* Get current ZSS status - eph_mon is declared globally in this file */
+    ntrip_eph_mon_get_zss_status(&eph_mon, &status);
+    
+    /* Calculate message rate (msg/min) */
+    double elapsed_minutes = (eph_mon.connected ? (time(NULL) - eph_mon.start_time) / 60.0 : 0.1);
+    if (elapsed_minutes < 0.01) elapsed_minutes = 0.01;  /* Avoid division by zero */
+    double msg_per_min = status.total_msgs / elapsed_minutes;
+    
+    vt_printf(vt,"\n");
+    vt_printf(vt,"=== ZSS-EPH-DE NTRIP Stream Status ===\n");
+    vt_printf(vt,"\n");
+    vt_printf(vt,"Connection Status        : %s\n", status.connected ? "Connected" : "Disconnected");
+    vt_printf(vt,"Total Messages           : %d (%.1f msg/min)\n", status.total_msgs, msg_per_min);
+    vt_printf(vt,"Total Bytes Received     : %d B (%.1f KB/min)\n", status.total_bytes, 
+              (status.total_bytes * 60.0) / 1024.0 / elapsed_minutes);
+    vt_printf(vt,"Reconnection Count       : %d\n", status.reconnects);
+    
+    /* Display Ephemeris Quality if available */
+    if (eph_mon.total_satellites > 0) {
+        vt_printf(vt,"Ephemeris Quality        : %6.2f%% (%d satellites)\n", 
+                 eph_mon.quality_percentage, eph_mon.total_satellites);
+    } else {
+        vt_printf(vt,"Ephemeris Quality        : N/A\n");
+    }
+    
+    vt_printf(vt,"\n");
+    vt_printf(vt,"RTCM3 Message Type Summary:\n");
+    vt_printf(vt,"\n  Ephemeris Messages:\n");
+    vt_printf(vt,"    %-38s: %6d\n", "1019 - GPS Ephemeris", status.msg_1019);
+    vt_printf(vt,"    %-38s: %6d\n", "1020 - GLONASS Ephemeris", status.msg_1020);
+    vt_printf(vt,"    %-38s: %6d\n", "1042 - BeiDou Ephemeris", status.msg_1042);
+    vt_printf(vt,"    %-38s: %6d\n", "1045 - Galileo Ephemeris", status.msg_1045);
+    vt_printf(vt,"    %-38s: %6d\n", "1046 - Galileo Ephemeris (CED)", status.msg_1046);
+    
+    /* Display RTK observables if any received */
+    int rtk_total = status.msg_1001 + status.msg_1002 + status.msg_1003 + status.msg_1004 +
+                    status.msg_1009 + status.msg_1010 + status.msg_1011 + status.msg_1012;
+    if (rtk_total > 0) {
+        vt_printf(vt,"\n  RTK Observables (RTCM 3.0):\n");
+        if (status.msg_1001) vt_printf(vt,"    %-38s: %6d\n", "1001 - GPS RTK", status.msg_1001);
+        if (status.msg_1002) vt_printf(vt,"    %-38s: %6d\n", "1002 - GPS Extended RTK", status.msg_1002);
+        if (status.msg_1003) vt_printf(vt,"    %-38s: %6d\n", "1003 - GPS Network RTK", status.msg_1003);
+        if (status.msg_1004) vt_printf(vt,"    %-38s: %6d\n", "1004 - GPS Network Extended RTK", status.msg_1004);
+        if (status.msg_1009) vt_printf(vt,"    %-38s: %6d\n", "1009 - GLONASS RTK", status.msg_1009);
+        if (status.msg_1010) vt_printf(vt,"    %-38s: %6d\n", "1010 - GLONASS Extended RTK", status.msg_1010);
+        if (status.msg_1011) vt_printf(vt,"    %-38s: %6d\n", "1011 - GLONASS Network RTK", status.msg_1011);
+        if (status.msg_1012) vt_printf(vt,"    %-38s: %6d\n", "1012 - GLONASS Network Extended RTK", status.msg_1012);
+    }
+    
+    /* Display station/reference messages if any */
+    int ref_total = status.msg_1005 + status.msg_1006 + status.msg_1007 + status.msg_1008 + status.msg_1013;
+    if (ref_total > 0) {
+        vt_printf(vt,"\n  Reference Station / System Messages:\n");
+        if (status.msg_1005) vt_printf(vt,"    %-38s: %6d\n", "1005 - Stationary RTK Reference", status.msg_1005);
+        if (status.msg_1006) vt_printf(vt,"    %-38s: %6d\n", "1006 - Stationary RTK (with height)", status.msg_1006);
+        if (status.msg_1007) vt_printf(vt,"    %-38s: %6d\n", "1007 - Antenna Descriptor", status.msg_1007);
+        if (status.msg_1008) vt_printf(vt,"    %-38s: %6d\n", "1008 - Antenna Descriptor Record", status.msg_1008);
+        if (status.msg_1013) vt_printf(vt,"    %-38s: %6d\n", "1013 - System Parameters", status.msg_1013);
+    }
+    
+    /* Display SSR messages if any */
+    int ssr_total = status.msg_1071 + status.msg_1072 + status.msg_1073 + status.msg_1074 +
+                    status.msg_1075 + status.msg_1076 + status.msg_1081 + status.msg_1082 +
+                    status.msg_1083 + status.msg_1091 + status.msg_1092 + status.msg_1093;
+    if (ssr_total > 0) {
+        vt_printf(vt,"\n  Raw Observation Data (RTCM 3.2):\n");
+        if (status.msg_1071) vt_printf(vt,"    %-38s: %6d\n", "1071 - GPS Full Raw Data", status.msg_1071);
+        if (status.msg_1072) vt_printf(vt,"    %-38s: %6d\n", "1072 - GPS Extended Raw Data", status.msg_1072);
+        if (status.msg_1073) vt_printf(vt,"    %-38s: %6d\n", "1073 - GPS Signal Data", status.msg_1073);
+        if (status.msg_1074) vt_printf(vt,"    %-38s: %6d\n", "1074 - GLONASS Full Raw Data", status.msg_1074);
+        if (status.msg_1075) vt_printf(vt,"    %-38s: %6d\n", "1075 - GLONASS Extended Raw Data", status.msg_1075);
+        if (status.msg_1076) vt_printf(vt,"    %-38s: %6d\n", "1076 - GLONASS Signal Data", status.msg_1076);
+        if (status.msg_1081) vt_printf(vt,"    %-38s: %6d\n", "1081 - Galileo Full Raw Data", status.msg_1081);
+        if (status.msg_1082) vt_printf(vt,"    %-38s: %6d\n", "1082 - Galileo Extended Raw Data", status.msg_1082);
+        if (status.msg_1083) vt_printf(vt,"    %-38s: %6d\n", "1083 - Galileo Signal Data", status.msg_1083);
+        if (status.msg_1091) vt_printf(vt,"    %-38s: %6d\n", "1091 - BeiDou Full Raw Data", status.msg_1091);
+        if (status.msg_1092) vt_printf(vt,"    %-38s: %6d\n", "1092 - BeiDou Extended Raw Data", status.msg_1092);
+        if (status.msg_1093) vt_printf(vt,"    %-38s: %6d\n", "1093 - BeiDou Signal Data", status.msg_1093);
+    }
+    
+    if (status.msg_other > 0) {
+        vt_printf(vt,"\n  Other Message Types:\n");
+        vt_printf(vt,"    (Note: Types in 1300+ range are vendor-specific/proprietary)\n\n");
+        
+        /* Get detailed list of "other" message types */
+        int msg_types[100];
+        int msg_counts[100];
+        int other_count = 0;
+        ntrip_eph_mon_get_other_messages(&eph_mon, msg_types, msg_counts, 100, &other_count);
+        
+        if (other_count > 0) {
+            /* Display each "other" message type with its count */
+            for (int i = 0; i < other_count; i++) {
+                const char *type_note = "";
+                if (msg_types[i] >= 1300) {
+                    type_note = " (proprietary)";
+                } else if (msg_types[i] >= 1057 && msg_types[i] <= 1060) {
+                    type_note = " (SSR corrections)";
+                } else if (msg_types[i] >= 1014 && msg_types[i] <= 1018) {
+                    type_note = " (SSR)";
+                }
+                vt_printf(vt,"      Message Type %d: %d messages%s\n", msg_types[i], msg_counts[i], type_note);
+            }
+            vt_printf(vt,"\n    Note: For message type definitions, check stream documentation:\n");
+            vt_printf(vt,"          NTRIP caster source table (mount point info)\n");
+        } else {
+            vt_printf(vt,"    %-38s: %6d\n", "Other RTCM3 Messages", status.msg_other);
+        }
+    }
+    
+    vt_printf(vt,"\n");
+}
+/* Ephemeris data from NTRIP stream command ----------------------------------*/
+static void cmd_naveph(char **args, int narg, vt_t *vt)
+{
+    extern ntrip_eph_mon_t eph_mon;
+    ntrip_eph_snapshot_t snap;
+    eph_t *eph;
+    char tstr[64], satid[16];
+    int i, n=0;
+    
+    trace(3,"cmd_naveph:\n");
+    
+    vt_printf(vt,"\n");
+    vt_printf(vt,"SAT   S        IOD        IOC FRQ A/A SVH                 Toe                 Toc             Ttr/Tof L2C L2P\n");
+    
+    /* Get ephemeris snapshot from NTRIP monitor */
+    snap = ntrip_eph_mon_get_ephemeris(&eph_mon);
+    
+    if (snap.n <= 0 || snap.eph == NULL) {
+        vt_printf(vt,"(No ephemeris data available from NTRIP stream)\n");
+        vt_printf(vt,"\n");
+        return;
+    }
+    
+    eph = (eph_t *)snap.eph;
+    
+    /* Display ephemeris entries */
+    for (i = 0; i < snap.n && n < 200; i++) {
+        if (eph[i].sat < 1 || eph[i].sat > MAXSAT) continue;
+        if (eph[i].toe.time == 0) continue;
+        
+        satno2id(eph[i].sat, satid);
+        time2str(eph[i].toe, tstr, 0);
+        
+        vt_printf(vt,"%s %s %4d %4d   0   0 %03x %s %s %s   %d   %d\n",
+                  satid,
+                  eph[i].code == 0 ? "OK" : "NG",
+                  eph[i].iode,
+                  eph[i].iodc,
+                  eph[i].svh,
+                  tstr,
+                  tstr,  /* Toc same as Toe */
+                  tstr,  /* Ttr/Tof same as Toe */
+                  0, 0);
+        n++;
+    }
+    
+    if (n == 0) {
+        vt_printf(vt,"(Ephemeris data present but no valid entries to display)\n");
+    }
+    
+    /* Display GLONASS ephemeris (geph_t from receiver nav) */
+    vt_printf(vt,"\nGLONASS Ephemeris:\n");
+    vt_printf(vt,"SAT FRQ   SVH           Toe              X(m)           Y(m)           Z(m)        VX(m/s)    VY(m/s)    VZ(m/s)  ClkBias(s)  FreqBias\n");
+    
+    rtksvrlock(&svr);
+    for (i = 0; i < MAXSAT && n < 300; i++) {
+        if (svr.nav.geph[i].sat < 1 || svr.nav.geph[i].toe.time == 0) continue;
+        if (!(satsys(svr.nav.geph[i].sat, NULL) & SYS_GLO)) continue;
+        
+        satno2id(svr.nav.geph[i].sat, satid);
+        time2str(svr.nav.geph[i].toe, tstr, 0);
+        strncpy(tstr, tstr+5, 11); tstr[11] = '\0';
+        
+        vt_printf(vt,"%s %3d 0x%02x %s %14.1f %14.1f %14.1f %10.3f %10.3f %10.3f %12.6e %10.6e\n",
+                  satid,
+                  svr.nav.geph[i].frq,
+                  svr.nav.geph[i].svh,
+                  tstr,
+                  svr.nav.geph[i].pos[0],
+                  svr.nav.geph[i].pos[1],
+                  svr.nav.geph[i].pos[2],
+                  svr.nav.geph[i].vel[0],
+                  svr.nav.geph[i].vel[1],
+                  svr.nav.geph[i].vel[2],
+                  svr.nav.geph[i].taun,
+                  svr.nav.geph[i].gamn);
+        n++;
+    }
+    rtksvrunlock(&svr);
+    
+    vt_printf(vt,"\n");
+}
+
+/* Calculate ephemeris quality fitness metric (0-100000 basis points) ----------*/
+static double calc_eph_fitness(eph_t *rcv, eph_t *zss)
+{
+    if (!rcv || !zss || rcv->sat != zss->sat) return 0.0;
+    
+    double score = 0.0;
+    double total_weight = 0.0;
+    
+    /* CRITICAL fields (weight=100): Orbital elements, clock, timing */
+    struct { double r, z; double weight; const char *name; } fields[] = {
+        /* Orbital elements - most important for positioning */
+        {rcv->A, zss->A, 15.0, "A"},              /* Semi-major axis */
+        {rcv->e, zss->e, 15.0, "e"},              /* Eccentricity */
+        {rcv->deln*1e6, zss->deln*1e6, 10.0, "deln"},  /* Mean motion correction */
+        {rcv->idot*1e6, zss->idot*1e6, 10.0, "idot"},  /* Inclination rate */
+        
+        /* Clock parameters */
+        {rcv->f0*1e9, zss->f0*1e9, 12.0, "f0"},    /* Clock bias (×1e9 for precision) */
+        {rcv->f1*1e12, zss->f1*1e12, 12.0, "f1"},  /* Clock drift (×1e12) */
+        
+        /* Perturbation corrections */
+        {rcv->crc, zss->crc, 8.0, "crc"},         /* Orbit radius correction */
+        {rcv->crs, zss->crs, 8.0, "crs"},         /* Orbit radius correction */
+        {rcv->cuc*1e6, zss->cuc*1e6, 6.0, "cuc"}, /* Argument of latitude */
+        {rcv->cus*1e6, zss->cus*1e6, 6.0, "cus"}, /* Argument of latitude */
+        {rcv->cic*1e6, zss->cic*1e6, 6.0, "cic"}, /* Inclination */
+        {rcv->cis*1e6, zss->cis*1e6, 6.0, "cis"}, /* Inclination */
+        
+        /* Health and epoch indicators */
+        {(double)rcv->iode, (double)zss->iode, 8.0, "iode"},
+        {(double)rcv->iodc, (double)zss->iodc, 8.0, "iodc"},
+        {(double)rcv->svh, (double)zss->svh, 7.0, "svh"},
+    };
+    
+    int nfields = sizeof(fields) / sizeof(fields[0]);
+    
+    for (int i = 0; i < nfields; i++) {
+        double diff = fabs(fields[i].r - fields[i].z);
+        double rel_error = diff / (fabs(fields[i].z) + 1e-12);
+        
+        /* Exponential decay: perfect match = 100%, 1% relative error = ~99.5%, 10% error = ~50% */
+        double field_score = 100.0 * exp(-rel_error);
+        score += field_score * fields[i].weight;
+        total_weight += fields[i].weight;
+    }
+    
+    return total_weight > 0 ? (score / total_weight) * 1000.0 : 0.0; /* Return in basis points (0-100000) */
+}
+
+/* Calculate GLONASS ephemeris quality fitness metric (0-100000 basis points) --*/
+static double calc_geph_fitness(geph_t *rcv, geph_t *zss)
+{
+    if (!rcv || !zss || rcv->sat != zss->sat) return 0.0;
+    
+    double score = 0.0;
+    double total_weight = 0.0;
+    
+    struct { double r, z; double weight; const char *name; } fields[] = {
+        /* State vectors - critical for positioning */
+        {rcv->pos[0], zss->pos[0], 15.0, "X"},
+        {rcv->pos[1], zss->pos[1], 15.0, "Y"},
+        {rcv->pos[2], zss->pos[2], 15.0, "Z"},
+        
+        /* Velocities */
+        {rcv->vel[0], zss->vel[0], 12.0, "VX"},
+        {rcv->vel[1], zss->vel[1], 12.0, "VY"},
+        {rcv->vel[2], zss->vel[2], 12.0, "VZ"},
+        
+        /* Clock correction */
+        {rcv->taun*1e9, zss->taun*1e9, 12.0, "taun"},    /* Clock bias */
+        {rcv->dtaun*1e9, zss->dtaun*1e9, 10.0, "dtaun"}, /* L1/L2 delay */
+        
+        /* Health indicators */
+        {(double)rcv->iode, (double)zss->iode, 8.0, "iode"},
+        {(double)rcv->svh, (double)zss->svh, 8.0, "svh"},
+        {(double)rcv->sva, (double)zss->sva, 6.0, "sva"},
+    };
+    
+    int nfields = sizeof(fields) / sizeof(fields[0]);
+    
+    for (int i = 0; i < nfields; i++) {
+        double diff = fabs(fields[i].r - fields[i].z);
+        double rel_error = diff / (fabs(fields[i].z) + 1e-12);
+        
+        /* Exponential decay with tolerance for position vectors */
+        double field_score = 100.0 * exp(-rel_error);
+        score += field_score * fields[i].weight;
+        total_weight += fields[i].weight;
+    }
+    
+    return total_weight > 0 ? (score / total_weight) * 1000.0 : 0.0;
+}
+
+/* NAV analyzer - compare receiver NAV with ZSS-EPH-DE stream ------------------*/
+static void cmd_nva(char **args, int narg, vt_t *vt)
+{
+    extern ntrip_eph_mon_t eph_mon;
+    ntrip_eph_snapshot_t zss_snap;
+    eph_t *zss_eph;
+    eph_t rcv_eph[MAXSAT];
+    char tstr[64], satid[16];
+    gtime_t time;
+    int i, j, n=0, zss_n=0, prn;
+    int valid;
+    double rcv_pos[3];  /* Receiver ECEF position */
+    
+    trace(3,"cmd_nva:\n");
+    
+    /* Get receiver nav data */
+    rtksvrlock(&svr);
+    time = svr.rtk.sol.time;
+    for (i=0; i<MAXSAT; i++) rcv_eph[i] = svr.nav.eph[i];
+    
+    /* Get receiver position (ECEF) */
+    if (svr.rtk.sol.stat != SOLQ_NONE && norm(svr.rtk.sol.rr, 3) > 1e6) {
+        /* Use RTK solution if available */
+        memcpy(rcv_pos, svr.rtk.sol.rr, 3*sizeof(double));
+    } else {
+        /* Use fixed fallback position: LAT=49.0589 LON=8.791 HEIGHT=236 */
+        double pos_lla[3];
+        pos_lla[0] = 49.0589 * D2R;      /* latitude in radians */
+        pos_lla[1] = 8.791 * D2R;        /* longitude in radians */
+        pos_lla[2] = 236.0;              /* height in meters */
+        pos2ecef(pos_lla, rcv_pos);
+    }
+    rtksvrunlock(&svr);
+    
+    /* Get ZSS ephemeris snapshot */
+    zss_snap = ntrip_eph_mon_get_ephemeris(&eph_mon);
+    if (zss_snap.n > 0) {
+        zss_eph = (eph_t *)zss_snap.eph;
+        zss_n = zss_snap.n;
+    }
+    
+    /* Print diagnostic information */
+    vt_printf(vt,"\n=== DIAGNOSTIC INFO ===\n");
+    time2str(time, tstr, 1);
+    vt_printf(vt,"RTK sol time: %s\n", tstr);
+    
+    double pos_lla[3];
+    ecef2pos(rcv_pos, pos_lla);
+    double lat = pos_lla[0] * R2D;
+    double lon = pos_lla[1] * R2D;
+    double hgt = pos_lla[2];
+    vt_printf(vt,"Receiver pos: %.7f° %.7f° %.1f m\n", lat, lon, hgt);
+    vt_printf(vt,"Receiver ECEF: %.1f %.1f %.1f m\n", rcv_pos[0], rcv_pos[1], rcv_pos[2]);
+    
+    vt_printf(vt,"\n");
+    vt_printf(vt,"S SAT  S IOD IOC FIT        A        E   DELN(μ)    TGD(μ)   IDOT(μ) SvA tk(s)   Az_nva(°) El_nva(°) Toe         Toc         Ttr         SOW(s)        f0(s)       f1(s/s)    crc(m) crs(m)  cuc(r)  cus(r)  cic(r)  cis(r) L2C L2P\n");
+    vt_printf(vt,"= === == === === === ======== ======== ========= ========= ========= === ========= ========= ========= =========== =========== =========== ========== =========== =========== ======= ======= ======= ======= ======= ======= === ===\n");
+    
+    /* Display receiver nav data first, then matching ZSS data */
+    for (i = 0; i < MAXSAT; i++) {
+        if (!(satsys(i+1, &prn) & (SYS_GPS|SYS_GAL|SYS_QZS|SYS_CMP))) continue;
+        if (rcv_eph[i].sat != i+1) continue;
+        if (rcv_eph[i].toe.time == 0) continue;
+        
+        satno2id(rcv_eph[i].sat, satid);
+        time2str(rcv_eph[i].toe, tstr, 0);
+        valid = rcv_eph[i].toe.time != 0 && fabs(timediff(time, rcv_eph[i].toe)) <= MAXDTOE &&
+                rcv_eph[i].svh == 0;
+        
+        /* Extract MM/DD HH:MM from timestamps (skip year) */
+        char toe_str[32], toc_str[32], ttr_str[32];
+        strncpy(toe_str, tstr+5, 11); toe_str[11] = '\0';
+        time2str(rcv_eph[i].toc, tstr, 0);
+        strncpy(toc_str, tstr+5, 11); toc_str[11] = '\0';
+        time2str(rcv_eph[i].ttr, tstr, 0);
+        strncpy(ttr_str, tstr+5, 11); ttr_str[11] = '\0';
+        
+        /* Print receiver NAV with "P" source */
+        double tk = timediff(time, rcv_eph[i].toe);
+        
+        /* Skip if tk outside valid propagation window (±4 hours) */
+        if (tk < -14400 || tk > 14400) {
+            continue;
+        }
+        
+        /* Compute satellite position and AZ/EL */
+        double rs[6], dts[2], var;
+        double e[3] = {0.0, 0.0, 0.0};
+        double azel[2] = {0.0, 0.0};
+        eph2pos(time, &rcv_eph[i], rs, dts, &var);
+        
+        /* DEBUG: Print satellite ECEF position for comparison with VRS */
+        fprintf(stderr, "[RTKRCV-SAT-ECEF] %s: x=%.3fMm y=%.3fMm z=%.3fMm, dt=%.1fs, M=%.4f, e=%.6f, i0=%.6f, omega0=%.6f, omega=%.6f\n",
+                satid, rs[0]/1e6, rs[1]/1e6, rs[2]/1e6, tk,
+                rcv_eph[i].M0, rcv_eph[i].e, rcv_eph[i].i0, rcv_eph[i].OMG0, rcv_eph[i].omg);
+        
+        geodist(rs, rcv_pos, e);  /* e[] = unit vector from receiver to satellite (ECEF) */
+        
+        /* Convert receiver ECEF to LLA for satazel() */
+        double pos_lla[3];
+        ecef2pos(rcv_pos, pos_lla);
+        satazel(pos_lla, e, azel);  /* Convert ECEF unit vector to az/el */
+        
+        double az_deg = azel[0] * R2D;
+        double el_deg = azel[1] * R2D;
+        
+        vt_printf(vt,"P %s %s %3d %3d %3.1f %8.3f %8.6f %+8.6f %+8.6f %+8.6f %3d %+8.1f %9.2f %9.2f %s %s %s %10.1f %+11.3e %+11.3e %+6.1f %+6.1f %+7.1f %+7.1f %+7.1f %+7.1f %3d %3d\n",
+                  satid,
+                  valid ? "OK" : "NG",
+                  rcv_eph[i].iode,
+                  rcv_eph[i].iodc,
+                  rcv_eph[i].fit,
+                  sqrt(rcv_eph[i].A),
+                  rcv_eph[i].e,
+                  rcv_eph[i].deln * 1e6,
+                  rcv_eph[i].tgd[0] * 1e6,
+                  rcv_eph[i].idot * 1e6,
+                  rcv_eph[i].sva,
+                  tk,
+                  az_deg,
+                  el_deg,
+                  toe_str,
+                  toc_str,
+                  ttr_str,
+                  rcv_eph[i].toes,
+                  rcv_eph[i].f0,
+                  rcv_eph[i].f1,
+                  rcv_eph[i].crc,
+                  rcv_eph[i].crs,
+                  rcv_eph[i].cuc * 1e6,
+                  rcv_eph[i].cus * 1e6,
+                  rcv_eph[i].cic * 1e6,
+                  rcv_eph[i].cis * 1e6,
+                  rcv_eph[i].code,
+                  rcv_eph[i].flag);
+        
+        /* Find matching ZSS ephemeris for this satellite */
+        for (j = 0; j < zss_n; j++) {
+            if (zss_eph[j].sat == rcv_eph[i].sat && zss_eph[j].toe.time != 0) {
+                time2str(zss_eph[j].toe, tstr, 0);
+                strncpy(toe_str, tstr+5, 11); toe_str[11] = '\0';
+                time2str(zss_eph[j].toc, tstr, 0);
+                strncpy(toc_str, tstr+5, 11); toc_str[11] = '\0';
+                time2str(zss_eph[j].ttr, tstr, 0);
+                strncpy(ttr_str, tstr+5, 11); ttr_str[11] = '\0';
+                double tk_zss = timediff(time, zss_eph[j].toe);
+                
+                /* Skip if tk_zss outside valid propagation window (±4 hours) */
+                if (tk_zss < -14400 || tk_zss > 14400) {
+                    continue;
+                }
+                
+                /* Compute satellite position and AZ/EL for ZSS ephemeris */
+                double rs_zss[6], dts_zss[2], var_zss;
+                double e_zss[3] = {0.0, 0.0, 0.0};
+                double azel_zss[2] = {0.0, 0.0};
+                eph2pos(time, &zss_eph[j], rs_zss, dts_zss, &var_zss);
+                geodist(rs_zss, rcv_pos, e_zss);  /* e_zss[] = unit vector from receiver to satellite (ECEF) */
+                
+                /* Convert receiver ECEF to LLA for satazel() */
+                double pos_lla_zss[3];
+                ecef2pos(rcv_pos, pos_lla_zss);
+                satazel(pos_lla_zss, e_zss, azel_zss);  /* Convert ECEF unit vector to az/el */
+                
+                double az_deg_zss = azel_zss[0] * R2D;
+                double el_deg_zss = azel_zss[1] * R2D;
+                
+                vt_printf(vt,"Z %s %s %3d %3d %3.1f %8.3f %8.6f %+8.6f %+8.6f %+8.6f %3d %+8.1f %9.2f %9.2f %s %s %s %10.1f %+11.3e %+11.3e %+6.1f %+6.1f %+7.1f %+7.1f %+7.1f %+7.1f %3d %3d\n",
+                          satid,
+                          zss_eph[j].svh == 0 ? "OK" : "NG",
+                          zss_eph[j].iode,
+                          zss_eph[j].iodc,
+                          zss_eph[j].fit,
+                          sqrt(zss_eph[j].A),
+                          zss_eph[j].e,
+                          zss_eph[j].deln * 1e6,
+                          zss_eph[j].tgd[0] * 1e6,
+                          zss_eph[j].idot * 1e6,
+                          zss_eph[j].sva,
+                          tk_zss,
+                          az_deg_zss,
+                          el_deg_zss,
+                          toe_str,
+                          toc_str,
+                          ttr_str,
+                          zss_eph[j].toes,
+                          zss_eph[j].f0,
+                          zss_eph[j].f1,
+                          zss_eph[j].crc,
+                          zss_eph[j].crs,
+                          zss_eph[j].cuc * 1e6,
+                          zss_eph[j].cus * 1e6,
+                          zss_eph[j].cic * 1e6,
+                          zss_eph[j].cis * 1e6,
+                          zss_eph[j].code,
+                          zss_eph[j].flag);
+                break;
+            }
+        }
+        
+        n++;
+    }
+    
+    if (n == 0) {
+        vt_printf(vt,"(No ephemeris data available)\n");
+    }
+    
+    /* Display GLONASS comparison */
+    vt_printf(vt,"\nGLONASS Ephemeris Comparison:\n");
+    vt_printf(vt,"S SAT FRQ SVH              Toe             X(m)           Y(m)           Z(m)       VX(m/s)    VY(m/s)    VZ(m/s)    taun(μ)    dtaun(μ)      SvA\n");
+    vt_printf(vt,"= === === === ============== ========== ========== ========== ========== ========== ========== ========== ========== ========== ====\n");
+    
+    /* Get receiver GLONASS data */
+    geph_t rcv_geph[MAXSAT];
+    for (i = 0; i < MAXSAT; i++) rcv_geph[i] = svr.nav.geph[i];
+    
+    /* Get stream GLONASS data from NTRIP monitor */
+    ntrip_geph_snapshot_t zss_geph_snap = ntrip_eph_mon_get_glonass_ephemeris(&eph_mon);
+    geph_t *zss_geph = (geph_t *)zss_geph_snap.geph;
+    int zss_geph_n = zss_geph_snap.n;
+    
+    /* Display receiver GLONASS first, then matching ZSS data */
+    for (i = 0; i < MAXSAT; i++) {
+        if (!(satsys(rcv_geph[i].sat, NULL) & SYS_GLO)) continue;
+        if (rcv_geph[i].sat < 1 || rcv_geph[i].toe.time == 0) continue;
+        
+        satno2id(rcv_geph[i].sat, satid);
+        time2str(rcv_geph[i].toe, tstr, 0);
+        strncpy(tstr, tstr+5, 11); tstr[11] = '\0';
+        
+        /* Print receiver GLONASS with "P" source */
+        vt_printf(vt,"P %s %3d 0x%02x %s %14.1f %14.1f %14.1f %10.3f %10.3f %10.3f %+10.3f %+10.3f %4d\n",
+                  satid,
+                  rcv_geph[i].frq,
+                  rcv_geph[i].svh,
+                  tstr,
+                  rcv_geph[i].pos[0],
+                  rcv_geph[i].pos[1],
+                  rcv_geph[i].pos[2],
+                  rcv_geph[i].vel[0],
+                  rcv_geph[i].vel[1],
+                  rcv_geph[i].vel[2],
+                  rcv_geph[i].taun * 1e6,
+                  rcv_geph[i].dtaun * 1e6,
+                  rcv_geph[i].sva);
+        
+        /* Find matching ZSS GLONASS ephemeris from stream */
+        for (j = 0; j < zss_geph_n; j++) {
+            if (zss_geph[j].sat == rcv_geph[i].sat && zss_geph[j].toe.time != 0) {
+                time2str(zss_geph[j].toe, tstr, 0);
+                strncpy(tstr, tstr+5, 11); tstr[11] = '\0';
+                vt_printf(vt,"Z %s %3d 0x%02x %s %14.1f %14.1f %14.1f %10.3f %10.3f %10.3f %+10.3f %+10.3f %4d\n",
+                          satid,
+                          zss_geph[j].frq,
+                          zss_geph[j].svh,
+                          tstr,
+                          zss_geph[j].pos[0],
+                          zss_geph[j].pos[1],
+                          zss_geph[j].pos[2],
+                          zss_geph[j].vel[0],
+                          zss_geph[j].vel[1],
+                          zss_geph[j].vel[2],
+                          zss_geph[j].taun * 1e6,
+                          zss_geph[j].dtaun * 1e6,
+                          zss_geph[j].sva);
+                break;
+            }
+        }
+    }
+    
+    vt_printf(vt,"\n");
+    
+    /* Calculate and display cumulative quality score */
+    vt_printf(vt,"=== ZSS STREAM QUALITY STATUS ===\n");
+    vt_printf(vt,"Stream Connected: %s\n", eph_mon.connected ? "Yes" : "No");
+    
+    vt_printf(vt,"\n");
+}
+/* NTRIP stream source information command -----------------------------------*/
+static void cmd_srci(char **args, int narg, vt_t *vt)
+{
+    trace(3,"cmd_srci:\n");
+    
+    vt_printf(vt,"\n");
+    vt_printf(vt,"=== NTRIP STREAM SOURCE INFORMATION ===\n\n");
+    vt_printf(vt,"To identify unknown message types (1300+), check the stream source table:\n\n");
+    
+    vt_printf(vt,"1. NTRIP Source Table (Mount Point Info):\n");
+    vt_printf(vt,"   - Source: caster.gepos.sapos.de (ZSS-EPH-DE stream)\n");
+    vt_printf(vt,"   - Contains: Mount point descriptions, format specs, message types\n");
+    vt_printf(vt,"   - Access: https://sapos.bkg.bund.de/ntrip/sourcetable.html\n\n");
+    
+    vt_printf(vt,"2. Message Type Reference:\n");
+    vt_printf(vt,"   - Standard RTCM3: Types 1000-1299 (officially documented)\n");
+    vt_printf(vt,"   - Proprietary: Types 1300+ (vendor/caster specific)\n");
+    vt_printf(vt,"   - For your stream, Type 1320 may be defined in:\n");
+    vt_printf(vt,"     * SAPOS stream documentation\n");
+    vt_printf(vt,"     * BKG (Federal Agency for Cartography) specifications\n");
+    vt_printf(vt,"     * Regional RTK network documentation\n\n");
+    
+    vt_printf(vt,"3. Common Message Type Ranges:\n");
+    vt_printf(vt,"   - 1000-1013:   Standard RTK and reference station\n");
+    vt_printf(vt,"   - 1014-1018:   SSR (State Space Representation)\n");
+    vt_printf(vt,"   - 1019-1046:   Ephemeris data (GPS, GLONASS, Galileo, BeiDou)\n");
+    vt_printf(vt,"   - 1057-1060:   SSR atmospheric/ionospheric corrections\n");
+    vt_printf(vt,"   - 1071-1093:   Raw GNSS observations\n");
+    vt_printf(vt,"   - 1300+:       Proprietary/regional extensions\n\n");
+    
+    vt_printf(vt,"4. To Get Full Definitions:\n");
+    vt_printf(vt,"   - Contact: SAPOS support (sapos@bkg.bund.de)\n");
+    vt_printf(vt,"   - Request: Technical documentation for Mount Point: ZSS-EPH-DE\n");
+    vt_printf(vt,"   - Include: Message type definitions and content specifications\n\n");
+    
+    vt_printf(vt,"5. Currently Connected Stream:\n");
+    if (svr.stream[0].type == STR_NTRIPCLI) {
+        vt_printf(vt,"   - Type: NTRIP Client (input stream)\n");
+        vt_printf(vt,"   - Status: %s\n", svr.stream[0].state > 0 ? "Connected" : "Disconnected");
+        if (svr.stream[0].state > 0) {
+            vt_printf(vt,"   - Path: %s\n", svr.stream[0].path);
+            vt_printf(vt,"   - Bytes received: %u\n", svr.stream[0].inb);
+        }
+    } else {
+        vt_printf(vt,"   - Type: %d (not NTRIP client)\n", svr.stream[0].type);
+    }
+    
+    vt_printf(vt,"\n");
+}
 /* help command --------------------------------------------------------------*/
 static void cmd_help(char **args, int narg, vt_t *vt)
 {
@@ -1458,13 +2130,153 @@ static void cmd_help(char **args, int narg, vt_t *vt)
         vt_printf(vt,"unknown help: %s\n",args[1]);
     }
 }
+/* NAV Quality Metrics - ephemeris fitness score (0-100000 basis points) -------*/
+static void cmd_nvq(char **args, int narg, vt_t *vt)
+{
+    extern ntrip_eph_mon_t eph_mon;
+    ntrip_eph_snapshot_t zss_snap;
+    ntrip_geph_snapshot_t zss_geph_snap;
+    eph_t *zss_eph, rcv_eph[MAXSAT];
+    geph_t *zss_geph, rcv_geph[MAXSAT];
+    char satid[16];
+    int i, j, n=0, zss_n=0, zss_geph_n=0, prn;
+    double total_fitness = 0.0;
+    
+    trace(3,"cmd_nvq:\n");
+    
+    /* Get receiver nav data */
+    rtksvrlock(&svr);
+    for (i=0; i<MAXSAT; i++) {
+        rcv_eph[i] = svr.nav.eph[i];
+        rcv_geph[i] = svr.nav.geph[i];
+    }
+    rtksvrunlock(&svr);
+    
+    /* Get ZSS ephemeris snapshot */
+    zss_snap = ntrip_eph_mon_get_ephemeris(&eph_mon);
+    if (zss_snap.n > 0) {
+        zss_eph = (eph_t *)zss_snap.eph;
+        zss_n = zss_snap.n;
+    }
+    
+    /* Get ZSS GLONASS snapshot */
+    zss_geph_snap = ntrip_eph_mon_get_glonass_ephemeris(&eph_mon);
+    if (zss_geph_snap.n > 0) {
+        zss_geph = (geph_t *)zss_geph_snap.geph;
+        zss_geph_n = zss_geph_snap.n;
+    }
+    
+    vt_printf(vt,"\n");
+    vt_printf(vt,"Ephemeris Quality Metrics (Receiver vs ZSS-EPH-DE Stream)\n");
+    vt_printf(vt,"Score: 100000 = perfect match, 0 = no match\n\n");
+    vt_printf(vt,"SAT  Fitness    Orbital    Clock    Pert.    Health   IoD     dP(s)   dS(s)   Notes\n");
+    vt_printf(vt,"     (bp)       Match%     Match%   Match%   Match%   Match%\n");
+    vt_printf(vt,"=== ======== ========== ========== ========== ========== ========== ======= ======= =========\n");
+    
+    /* GPS/GAL/QZS/BDS fitness */
+    for (i = 0; i < MAXSAT; i++) {
+        if (!(satsys(i+1, &prn) & (SYS_GPS|SYS_GAL|SYS_QZS|SYS_CMP))) continue;
+        if (rcv_eph[i].sat != i+1 || rcv_eph[i].toe.time == 0) continue;
+        
+        /* Find matching ZSS ephemeris */
+        for (j = 0; j < zss_n; j++) {
+            if (zss_eph[j].sat == rcv_eph[i].sat && zss_eph[j].toe.time != 0) {
+                double fitness = calc_eph_fitness(&rcv_eph[i], &zss_eph[j]);
+                
+                /* Calculate component scores */
+                double orbital = 100.0 * exp(-fabs(rcv_eph[i].A - zss_eph[j].A) / (rcv_eph[i].A + 1e-10));
+                double clock = 100.0 * exp(-fabs(rcv_eph[i].f0 - zss_eph[j].f0) / (fabs(rcv_eph[i].f0) + 1e-12));
+                double pert = 100.0 * exp(-fabs(rcv_eph[i].crc - zss_eph[j].crc) / 200.0);
+                double health = (rcv_eph[i].svh == zss_eph[j].svh) ? 100.0 : 50.0;
+                double iode = (rcv_eph[i].iode == zss_eph[j].iode) ? 100.0 : 50.0;
+                
+                /* Calculate time delta (seconds since last update) */
+                time_t now_systime = (time_t)0;
+                {
+                    extern time_t time(time_t *);
+                    now_systime = (*time)(NULL);
+                }
+                int dp = (eph_mon.last_station_update > 0) ? (int)(now_systime - eph_mon.last_station_update) : -1;
+                int ds = (eph_mon.last_stream_update > 0) ? (int)(now_systime - eph_mon.last_stream_update) : -1;
+                
+                satno2id(rcv_eph[i].sat, satid);
+                const char *note = (fitness > 99900) ? "✓ Perfect" : (fitness > 99000) ? "✓ Excellent" : "⚠ Check";
+                
+                vt_printf(vt,"%s  %8.0f  %8.1f%%  %8.1f%%  %8.1f%%  %8.1f%%  %8.1f%%  %7d %7d %s\n",
+                         satid, fitness, orbital, clock, pert, health, iode, dp, ds, note);
+                total_fitness += fitness;
+                n++;
+                break;
+            }
+        }
+    }
+    
+    /* GLONASS fitness */
+    for (i = 0; i < MAXSAT; i++) {
+        if (!(satsys(rcv_geph[i].sat, NULL) & SYS_GLO)) continue;
+        if (rcv_geph[i].sat < 1 || rcv_geph[i].toe.time == 0) continue;
+        
+        /* Find matching ZSS GLONASS */
+        for (j = 0; j < zss_geph_n; j++) {
+            if (zss_geph[j].sat == rcv_geph[i].sat && zss_geph[j].toe.time != 0) {
+                double fitness = calc_geph_fitness(&rcv_geph[i], &zss_geph[j]);
+                
+                /* Calculate component scores for GLONASS */
+                double pos = 100.0 * exp(-sqrt(pow(rcv_geph[i].pos[0]-zss_geph[j].pos[0],2) + 
+                                                    pow(rcv_geph[i].pos[1]-zss_geph[j].pos[1],2) + 
+                                                    pow(rcv_geph[i].pos[2]-zss_geph[j].pos[2],2)) / (25000000.0 + 1e-10));
+                double vel = 100.0 * exp(-sqrt(pow(rcv_geph[i].vel[0]-zss_geph[j].vel[0],2) + 
+                                                    pow(rcv_geph[i].vel[1]-zss_geph[j].vel[1],2) + 
+                                                    pow(rcv_geph[i].vel[2]-zss_geph[j].vel[2],2)) / 3000.0);
+                double clock = 100.0 * exp(-fabs(rcv_geph[i].taun - zss_geph[j].taun) / 1e-6);
+                double health = (rcv_geph[i].svh == zss_geph[j].svh) ? 100.0 : 50.0;
+                double iode = (rcv_geph[i].iode == zss_geph[j].iode) ? 100.0 : 50.0;
+                
+                /* Calculate time delta (seconds since last update) */
+                time_t now_systime = (time_t)0;
+                {
+                    extern time_t time(time_t *);
+                    now_systime = (*time)(NULL);
+                }
+                int dp = (eph_mon.last_station_update > 0) ? (int)(now_systime - eph_mon.last_station_update) : -1;
+                int ds = (eph_mon.last_stream_update > 0) ? (int)(now_systime - eph_mon.last_stream_update) : -1;
+                
+                satno2id(rcv_geph[i].sat, satid);
+                const char *note = (fitness > 99900) ? "✓ Perfect" : (fitness > 99000) ? "✓ Excellent" : "⚠ Check";
+                
+                vt_printf(vt,"%s  %8.0f  %8.1f%%  %8.1f%%  %8.1f%%  %8.1f%%  %8.1f%%  %7d %7d %s\n",
+                         satid, fitness, pos, vel, clock, health, iode, dp, ds, note);
+                total_fitness += fitness;
+                n++;
+                break;
+            }
+        }
+    }
+    
+    if (n == 0) {
+        vt_printf(vt,"(No ephemeris data available for comparison)\n");
+    } else {
+        double quality_pct = (total_fitness / (n * 100000.0)) * 100.0;
+        vt_printf(vt,"\n[bp] = basis points (1 bp = 0.01%%), [✓] = Excellent match, [⚠] = Review recommended\n");
+        vt_printf(vt,"TOTAL CUMULATIVE SCORE: %.0f (avg %.0f per satellite)\n", 
+                 total_fitness, total_fitness / n);
+        vt_printf(vt,"EPHEMERIS QUALITY: %.2f%%\n", quality_pct);
+        
+        /* Store quality percentage for status display */
+        eph_mon.total_fitness_score = total_fitness;
+        eph_mon.total_satellites = n;
+        eph_mon.quality_percentage = quality_pct;
+    }
+    
+    vt_printf(vt,"\n");
+}
 /* console thread ------------------------------------------------------------*/
 static void *con_thread(void *arg)
 {
     const char *cmds[]={
         "start","stop","restart","solution","status","satellite","observ",
         "navidata","stream","ssr","error","option","set",
-        "mark","mode","load","save","log","help","?","exit","shutdown",""
+        "mark","mode","load","save","log","dbg","zss","nve","nva","nvq","srci","help","?","exit","shutdown",""
     };
     con_t *con=(con_t *)arg;
     int i,j,narg;
@@ -1528,12 +2340,18 @@ static void *con_thread(void *arg)
             case 15: cmd_load     (args,narg,con->vt); break;
             case 16: cmd_save     (args,narg,con->vt); break;
             case 17: cmd_log      (args,narg,con->vt); break;
-            case 18: cmd_help     (args,narg,con->vt); break;
-            case 19: cmd_help     (args,narg,con->vt); break;
-            case 20: /* exit */
+            case 18: cmd_debug    (args,narg,con->vt); break;
+            case 19: cmd_zss      (args,narg,con->vt); break;
+            case 20: cmd_naveph   (args,narg,con->vt); break;
+            case 21: cmd_nva      (args,narg,con->vt); break;
+            case 22: cmd_nvq      (args,narg,con->vt); break;
+            case 23: cmd_srci     (args,narg,con->vt); break;
+            case 24: cmd_help     (args,narg,con->vt); break;
+            case 25: cmd_help     (args,narg,con->vt); break;
+            case 26: /* exit */
                 if (con->vt->type) con->state=0;
                 break;
-            case 21: /* shutdown */
+            case 27: /* shutdown */
                 if (!strcmp(args[0],"shutdown")) {
                     vt_printf(con->vt,"rtk server shutdown ...\n");
                     sleepms(1000);
@@ -1644,6 +2462,226 @@ static void accept_sock(int ssock, con_t **con)
     close(sock);
     trace(2,"remote console connection refused. addr=%s\n",
          inet_ntoa(addr.sin_addr));
+}
+
+/* satellite stream server thread -------------------------------------------*/
+static void *sat_stream_thread_func(void *arg)
+{
+    char buffer[8192];  /* increased size for ECEF data */
+    double az, el, rs[6], dts[2], var;
+    char id[8], tstr[64];
+    int i, j, len, sock_client=-1, svh;
+    struct timeval tv={0};
+    struct sockaddr_in addr;
+    socklen_t addr_len=sizeof(addr);
+    fd_set rs_set;
+    rtk_t *rtk;
+    nav_t *nav;
+    eph_t *eph;
+    int sat;
+    
+    trace(3,"sat_stream_thread_func: thread started\n");
+    
+    while (sat_stream_run) {
+        /* accept client connection */
+        if (sock_client <= 0 && sat_stream_sock > 0) {
+            FD_ZERO(&rs_set);
+            FD_SET(sat_stream_sock, &rs_set);
+            tv.tv_sec=0;
+            tv.tv_usec=100000;  /* 100ms timeout */
+            
+            if (select(sat_stream_sock+1, &rs_set, NULL, NULL, &tv) > 0) {
+                sock_client = accept(sat_stream_sock, (struct sockaddr *)&addr, &addr_len);
+                if (sock_client > 0) {
+                    trace(3,"sat_stream: client connected from %s\n", inet_ntoa(addr.sin_addr));
+                }
+            }
+        }
+        
+        /* send satellite data to connected client */
+        if (sock_client > 0) {
+            rtk = (rtk_t *)malloc(sizeof(rtk_t));
+            if (rtk != NULL) {
+                rtksvrlock(&svr);
+                *rtk = svr.rtk;
+                gtime_t sol_time = svr.rtk.sol.time;
+                nav = &svr.nav;  /* get navigation data from server */
+                rtksvrunlock(&svr);
+                
+                /* build azimuth/elevation data packet */
+                len = 0;
+                time2str(sol_time, tstr, 1);
+                len += sprintf(buffer+len, "[SAT-DATA] %s | ", tstr);
+                
+                for (i=0; i<MAXSAT; i++) {
+                    if (rtk->ssat[i].azel[1] <= 0.0) continue;
+                    
+                    satno2id(i+1, id);
+                    az = rtk->ssat[i].azel[0]*R2D;
+                    if (az < 0.0) az += 360.0;
+                    el = rtk->ssat[i].azel[1]*R2D;
+                    
+                    len += sprintf(buffer+len, "%s Az=%.1f El=%.1f vs=%s | ",
+                                   id, az, el,
+                                   rtk->ssat[i].vs ? "OK" : "-");
+                    
+                    if (len > 7500) break;  /* avoid buffer overflow */
+                }
+                len += sprintf(buffer+len, "\n");
+                
+                /* send azimuth/elevation data */
+                if (send(sock_client, buffer, len, 0) <= 0) {
+                    close(sock_client);
+                    sock_client = -1;
+                    trace(2,"sat_stream: client disconnected (azel)\n");
+                    free(rtk);
+                    continue;
+                }
+                
+                /* build ECEF position and ephemeris data packet */
+                len = 0;
+                len += sprintf(buffer+len, "[RTKRCV-SAT-ECEF] ");
+                
+                int first = 1;
+                for (i=0; i<MAXSAT; i++) {
+                    if (rtk->ssat[i].azel[1] <= 0.0) continue;
+                    
+                    satno2id(i+1, id);
+                    sat = i+1;
+                    
+                    if (!first) len += sprintf(buffer+len, " ");
+                    first = 0;
+                    
+                    /* search for matching ephemeris */
+                    eph = NULL;
+                    for (j=0; j<nav->n; j++) {
+                        if (nav->eph[j].sat != sat) continue;
+                        /* allow wider time window for ephemeris matching */
+                        if (timediff(sol_time, nav->eph[j].toe) < -4*3600 ||
+                            timediff(sol_time, nav->eph[j].toe) > 4*3600) continue;
+                        eph = &nav->eph[j];
+                        break;
+                    }
+                    
+                    /* try to compute position from found ephemeris */
+                    if (eph) {
+                        memset(rs, 0, sizeof(rs));
+                        memset(dts, 0, sizeof(dts));
+                        var = 0.0;
+                        
+                        /* use eph2pos to compute position from broadcast ephemeris */
+                        eph2pos(sol_time, eph, rs, dts, &var);
+                        
+                        /* output format: G01: x=18.677Mm y=8.614Mm z=16.842Mm, dt=-1032.0s, M=2.3817, e=0.001467, i0=0.958475, omega0=-2.645353, omega=0.022643 */
+                        len += sprintf(buffer+len, "%s: x=%.3fMm y=%.3fMm z=%.3fMm, dt=%.1fs, M=%.4f, e=%.6f, i0=%.6f, omega0=%.6f, omega=%.6f",
+                                       id,
+                                       rs[0]/1e6,
+                                       rs[1]/1e6,
+                                       rs[2]/1e6,
+                                       dts[0],
+                                       eph->M0,
+                                       eph->e,
+                                       eph->i0,
+                                       eph->OMG0,
+                                       eph->omg);
+                    } else {
+                        /* no ephemeris available for this satellite */
+                        len += sprintf(buffer+len, "%s: x=N/A y=N/A z=N/A, dt=N/A, M=N/A, e=N/A, i0=N/A, omega0=N/A, omega=N/A", id);
+                    }
+                    
+                    if (len > 7500) break;  /* avoid buffer overflow */
+                }
+                len += sprintf(buffer+len, "\n");
+                
+                /* send ECEF data */
+                if (send(sock_client, buffer, len, 0) <= 0) {
+                    close(sock_client);
+                    sock_client = -1;
+                    trace(2,"sat_stream: client disconnected (ecef)\n");
+                }
+                
+                free(rtk);
+            }
+        }
+        
+        sleepms(1000);  /* send every 1 second */
+    }
+    
+    if (sock_client > 0) close(sock_client);
+    trace(3,"sat_stream_thread_func: thread stopped\n");
+    return NULL;
+}
+
+/* open satellite stream server socket -----------------------------------------*/
+static int open_sat_stream_sock(int port)
+{
+    struct sockaddr_in addr;
+    int sock, on=1;
+    
+    trace(4,"open_sat_stream_sock: port=%d\n", port);
+    
+    if ((sock = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
+        fprintf(stderr, "sat_stream socket error (%d)\n", errno);
+        return -1;
+    }
+    setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, (const char *)&on, sizeof(on));
+    
+    memset(&addr, 0, sizeof(addr));
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);  /* localhost only */
+    addr.sin_port = htons(port);
+    
+    if (bind(sock, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
+        fprintf(stderr, "sat_stream bind error (%d)\n", errno);
+        close(sock);
+        return -1;
+    }
+    listen(sock, 1);
+    return sock;
+}
+
+/* start satellite stream server */
+static int start_sat_stream(int port)
+{
+    trace(3,"start_sat_stream: port=%d\n", port);
+    
+    if (sat_stream_sock > 0) {
+        return 0;  /* already running */
+    }
+    
+    sat_stream_port = port;
+    sat_stream_sock = open_sat_stream_sock(port);
+    
+    if (sat_stream_sock <= 0) {
+        fprintf(stderr, "sat_stream open error\n");
+        return -1;
+    }
+    
+    sat_stream_run = 1;
+    if (pthread_create(&sat_stream_thread, NULL, sat_stream_thread_func, NULL) != 0) {
+        fprintf(stderr, "sat_stream thread create error\n");
+        close(sat_stream_sock);
+        sat_stream_sock = -1;
+        return -1;
+    }
+    
+    fprintf(stderr, "sat_stream server started on port %d\n", port);
+    return 0;
+}
+
+/* stop satellite stream server */
+static void stop_sat_stream(void)
+{
+    trace(3,"stop_sat_stream:\n");
+    
+    sat_stream_run = 0;
+    if (sat_stream_thread) {
+        pthread_join(sat_stream_thread, NULL);
+    }
+    if (sat_stream_sock > 0) {
+        close(sat_stream_sock);
+        sat_stream_sock = -1;
+    }
 }
 
 static void deamonise(void)
@@ -1804,11 +2842,14 @@ int main(int argc, char **argv)
     char *dev="",file[MAXSTR]="";
     int deamon=0;
     
+    sat_stream_port = 0;  /* Initialize global sat_stream_port */
+    
     for (i=1;i<argc;i++) {
         if      (!strcmp(argv[i],"-s")) start|=1; /* console */
         else if (!strcmp(argv[i],"-nc")) start|=2; /* no console */
         else if (!strcmp(argv[i],"-p")&&i+1<argc) port=atoi(argv[++i]);
         else if (!strcmp(argv[i],"-m")&&i+1<argc) moniport=atoi(argv[++i]);
+        else if (!strcmp(argv[i],"-sat")&&i+1<argc) sat_stream_port=atoi(argv[++i]); /* satellite stream port */
         else if (!strcmp(argv[i],"-d")&&i+1<argc) dev=argv[++i];
         else if (!strcmp(argv[i],"-o")&&i+1<argc) strcpy(file,argv[++i]);
         else if (!strcmp(argv[i],"-w")&&i+1<argc) strcpy(passwd,argv[++i]);
@@ -1846,6 +2887,9 @@ int main(int argc, char **argv)
     if (!readnav(NAVIFILE,&svr.nav)) {
         fprintf(stderr,"no navigation data: %s\n",NAVIFILE);
     }
+    /* start NTRIP ephemeris monitor */
+    ntrip_eph_mon_start("caster.gepos.sapos.de", 2101, "ZSS-EPH-DE", &eph_mon);
+    
     if (outstat>0) {
         rtkopenstat(STATFILE,outstat);
     }
@@ -1864,7 +2908,8 @@ int main(int argc, char **argv)
         }
     }
     if (start&2) { /* Start without console */
-        startsvr(NULL); 
+        startsvr(NULL);
+        start_sat_stream(sat_stream_port);  /* start satellite stream server */
     } else if (!deamon) {
         /* open device for local console */
         if (!(con[0]=con_open(0,dev))) {
@@ -1874,6 +2919,7 @@ int main(int argc, char **argv)
             traceclose();
             return EXIT_FAILURE;
         }
+        start_sat_stream(sat_stream_port);  /* start satellite stream server */
     }
     signal(SIGINT, sigshut); /* keyboard interrupt */
     signal(SIGTERM,sigshut); /* external shutdown signal */
@@ -1888,6 +2934,12 @@ int main(int argc, char **argv)
     }
     /* stop rtk server */
     stopsvr(NULL);
+    
+    /* stop satellite stream server */
+    stop_sat_stream();
+    
+    /* stop NTRIP ephemeris monitor */
+    ntrip_eph_mon_stop(&eph_mon);
     
     /* close consoles */
     for (i=0;i<MAXCON;i++) {

@@ -532,25 +532,39 @@ extern int satexclude(int sat, double var, int svh, const prcopt_t *opt)
 {
     int sys=satsys(sat,NULL);
 
-    if (svh<0) return 1; /* ephemeris unavailable */
+    if (svh<0) {
+        printf("[SAT-EXCL] sat=%3d: ephemeris unavailable (svh=%d)\n", sat, svh);
+        fflush(stdout);
+        return 1; /* ephemeris unavailable */
+    }
 
     if (opt) {
-        if (opt->exsats[sat-1]==1) return 1; /* excluded satellite */
+        if (opt->exsats[sat-1]==1) {
+            printf("[SAT-EXCL] sat=%3d: manually excluded\n", sat);
+            return 1; /* excluded satellite */
+        }
         if (opt->exsats[sat-1]==2) return 0; /* included satellite */
-        if (!(sys&opt->navsys)) return 1; /* unselected sat sys */
+        if (!(sys&opt->navsys)) {
+            printf("[SAT-EXCL] sat=%3d: system not selected (sys=0x%X navsys=0x%X)\n", 
+                   sat, sys, opt->navsys);
+            return 1; /* unselected sat sys */
+        }
     }
     if (sys==SYS_QZS) svh&=0xFE; /* mask QZSS LEX health */
     if (sys == SYS_GLO) {
       if ((svh & 9) != 0 || (svh & 6) == 4) {
         trace(3,"unhealthy GLO satellite: sat=%3d svh=%02X\n",sat,svh);
+        printf("[SAT-EXCL] sat=%3d: unhealthy GLONASS (svh=0x%02X)\n", sat, svh);
         return 1;
       }
     } else if (svh) {
         trace(3,"unhealthy satellite: sat=%3d svh=%02X\n",sat,svh);
+        printf("[SAT-EXCL] sat=%3d: unhealthy (svh=0x%02X)\n", sat, svh);
         return 1;
     }
     if (var>MAX_VAR_EPH) {
         trace(3,"invalid ura satellite: sat=%3d ura=%.2f\n",sat,sqrt(var));
+        printf("[SAT-EXCL] sat=%3d: invalid URA (ura=%.2fm var=%.2f)\n", sat, sqrt(var), var);
         return 1;
     }
     return 0;

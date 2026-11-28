@@ -1619,7 +1619,7 @@ static int reqntrip_c(ntrip_t *ntrip, char *msg)
     
     if (!*ntrip->user) {
         p+=sprintf(p,"Accept: */*\r\n");
-        p+=sprintf(p,"Connection: close\r\n");
+        p+=sprintf(p,"Connection: keep-alive\r\n");
     }
     else {
         sprintf(user,"%s:%s",ntrip->user,ntrip->passwd);

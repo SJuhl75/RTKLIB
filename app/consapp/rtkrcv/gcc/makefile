@@ -8,14 +8,14 @@ CTARGET= -DTRACE -DENAGLO -DENAQZS -DENACMP -DENAGAL -DENAIRN -DNFREQ=4 -DNEXOBS
 
 CFLAGS = -std=c99 -Wall -O3 -pedantic -Wno-unused-but-set-variable -I$(SRC) -I.. -DTRACE $(CTARGET) -g
 #LDLIBS  = ../../../lib/iers/gcc/iers.a -lm -lrt -lpthread
-LDLIBS = -lm -lpthread
+LDLIBS = -L/usr/local/lib -lm -lpthread -lnequick
 
 all        : rtkrcv
-rtkrcv     : rtkrcv.o vt.o rtkcmn.o trace.o rtksvr.o rtkpos.o geoid.o solution.o lambda.o
+rtkrcv     : rtkrcv.o vt.o ntrip_eph_monitor.o rtkcmn.o trace.o rtksvr.o rtkpos.o geoid.o solution.o lambda.o
 rtkrcv     : sbas.o stream.o rcvraw.o rtcm.o preceph.o options.o pntpos.o ppp.o ppp_ar.o
 rtkrcv     : novatel.o ublox.o crescent.o skytraq.o javad.o nvs.o binex.o
 rtkrcv     : rt17.o ephemeris.o rinex.o ionex.o rtcm2.o rtcm3.o rtcm3e.o
-rtkrcv     : tides.o septentrio.o swiftnav.o unicore.o
+rtkrcv     : tides.o septentrio.o swiftnav.o unicore.o galileo.o
 rtkrcv     : sofa.o ssr_ion.o
 
 
@@ -23,6 +23,8 @@ rtkrcv.o   : ../rtkrcv.c
 	$(CC) -c $(CFLAGS) ../rtkrcv.c
 vt.o       : ../vt.c
 	$(CC) -c $(CFLAGS) ../vt.c
+ntrip_eph_monitor.o : ../ntrip_eph_monitor.c
+	$(CC) -c $(CFLAGS) ../ntrip_eph_monitor.c
 rtkcmn.o   : $(SRC)/rtkcmn.c
 	$(CC) -c $(CFLAGS) $(SRC)/rtkcmn.c
 trace.o   : $(SRC)/trace.c
@@ -91,6 +93,8 @@ septentrio.o: $(SRC)/rcv/septentrio.c
 	$(CC) -c $(CFLAGS) $(SRC)/rcv/septentrio.c
 unicore.o: $(SRC)/rcv/unicore.c
 	$(CC) -c $(CFLAGS) $(SRC)/rcv/unicore.c
+galileo.o: $(SRC)/galileo.c
+	$(CC) -c $(CFLAGS) $(SRC)/galileo.c
 sofa.o     : $(SRC)/sofa.c
 	$(CC) -c $(CFLAGS) $(SRC)/sofa.c
 ssr_ion.o  : $(SRC)/ssr_ion.c
@@ -128,6 +132,7 @@ binex.o    : $(SRC)/rtklib.h
 rt17.o     : $(SRC)/rtklib.h
 septentrio.o: $(SRC)/rtklib.h
 unciore.o  : $(SRC)/rtklib.h
+galileo.o  : $(SRC)/rtklib.h
 ephemeris.o: $(SRC)/rtklib.h
 rinex.o    : $(SRC)/rtklib.h
 ionex.o    : $(SRC)/rtklib.h

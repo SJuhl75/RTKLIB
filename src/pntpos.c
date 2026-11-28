@@ -300,12 +300,19 @@ static int rescode(int iter, const obsd_t *obs, int n, const double *rs,
     gtime_t time;
     double r,freq,dion=0.0,dtrp=0.0,vmeas,vion=0.0,vtrp=0.0,rr[3],pos[3],dtr,e[3],P;
     int i,j,nv=0,sat,sys,mask[NX-3]={0};
+    extern int rtcm_debug_enabled;
+    static int rescode_iter_count = 0;
 
     for (i=0;i<3;i++) rr[i]=x[i];
     dtr=x[3];
 
     ecef2pos(rr,pos);
     trace(3,"rescode: rr=%.3f %.3f %.3f\n",rr[0], rr[1], rr[2]);
+    
+    if (rtcm_debug_enabled && iter == 0 && rescode_iter_count++ % 10 == 0) {
+        printf("[RESCODE-START] iter=%d n=%d receiver_pos=(%.1f, %.1f, %.1f m)\n", 
+               iter, n, rr[0]/1e6, rr[1]/1e6, rr[2]/1e6);
+    }
 
     for (i=*ns=0;i<n&&i<MAXOBS;i++) {
         vsat[i]=0; azel[i*2]=azel[1+i*2]=resp[i]=0.0;
@@ -321,32 +328,83 @@ static int rescode(int iter, const obsd_t *obs, int n, const double *rs,
             continue;
         }
         /* excluded satellite? */
-        if (satexclude(sat,vare[i],svh[i],opt)) continue;
+        if (satexclude(sat,vare[i],svh[i],opt)) {
+            continue;
+        }
 
         /* geometric distance and elevation mask*/
-        if ((r=geodist(rs+i*6,rr,e))<=0.0) continue;
-        if (satazel(pos,e,azel+i*2)<opt->elmin) continue;
+        if ((r=geodist(rs+i*6,rr,e))<=0.0) {
+            extern int rtcm_debug_enabled;
+            if (rtcm_debug_enabled) {
+                printf("[PNTPOS-EXCL] sat=%3d: geodist<=0 (r=%.3f)\n", sat, r);
+                fflush(stdout);
+            }
+            continue;
+        }
+        if (satazel(pos,e,azel+i*2)<opt->elmin) {
+            extern int rtcm_debug_enabled;
+            if (rtcm_debug_enabled) {
+                printf("[PNTPOS-EXCL] sat=%3d: below elevation mask (el=%.1fdeg < %.1fdeg)\n", 
+                       sat, azel[i*2]*R2D, opt->elmin*R2D);
+                fflush(stdout);
+            }
+            continue;
+        }
 
         if (iter>0) {
             /* test SNR mask */
-            if (!snrmask(obs+i,azel+i*2,opt)) continue;
+            if (!snrmask(obs+i,azel+i*2,opt)) {
+                extern int rtcm_debug_enabled;
+                if (rtcm_debug_enabled) {
+                    printf("[PNTPOS-EXCL] sat=%3d: SNR mask failed (SNR1=%.1f)\n", 
+                           sat, obs[i].SNR[0]);
+                    fflush(stdout);
+                }
+                continue;
+            }
 
             /* ionospheric correction */
             if (!ionocorr(time,nav,sat,pos,azel+i*2,opt->ionoopt,&dion,&vion)) {
+                extern int rtcm_debug_enabled;
+                if (rtcm_debug_enabled) {
+                    printf("[PNTPOS-EXCL] sat=%3d: ionospheric correction failed\n", sat);
+                    fflush(stdout);
+                }
                 continue;
             }
-            if ((freq=sat2freq(sat,obs[i].code[0],nav))==0.0) continue;
+            if ((freq=sat2freq(sat,obs[i].code[0],nav))==0.0) {
+                extern int rtcm_debug_enabled;
+                if (rtcm_debug_enabled) {
+                    printf("[PNTPOS-EXCL] sat=%3d: frequency not found (code=%d)\n", 
+                           sat, obs[i].code[0]);
+                    fflush(stdout);
+                }
+                continue;
+            }
             /* Convert from FREQL1 to freq */
             dion*=SQR(FREQL1/freq);
             vion*=SQR(SQR(FREQL1/freq));
 
             /* tropospheric correction */
             if (!tropcorr(time,nav,pos,azel+i*2,opt->tropopt,&dtrp,&vtrp)) {
+                extern int rtcm_debug_enabled;
+                if (rtcm_debug_enabled) {
+                    printf("[PNTPOS-EXCL] sat=%3d: tropospheric correction failed\n", sat);
+                    fflush(stdout);
+                }
                 continue;
             }
         }
         /* pseudorange with code bias correction */
-        if ((P=prange(obs+i,nav,opt,&vmeas))==0.0) continue;
+        if ((P=prange(obs+i,nav,opt,&vmeas))==0.0) {
+            extern int rtcm_debug_enabled;
+            if (rtcm_debug_enabled) {
+                printf("[PNTPOS-EXCL] sat=%3d: pseudorange invalid (P=0 code=%d)\n", 
+                       sat, obs[i].code[0]);
+                fflush(stdout);
+            }
+            continue;
+        }
 
         /* pseudorange residual */
         v[nv]=P-(r+dtr-CLIGHT*dts[i*2]+dion+dtrp);
@@ -382,6 +440,17 @@ static int rescode(int iter, const obsd_t *obs, int n, const double *rs,
         for (j=0;j<NX;j++) H[j+nv*NX]=j==i+3?1.0:0.0;
         var[nv++]=0.01;
     }
+    
+    if (rtcm_debug_enabled && iter == 0) {
+        printf("[RESCODE-SUMMARY] iter=%d input_obs=%d valid_sats=%d measurements=%d (nv=%d) ", 
+               iter, n, *ns, nv, nv);
+        if (*ns < 4) printf("❌ INSUFFICIENT");
+        else if (nv < NX) printf("⚠ RANK-DEFICIENT");
+        else printf("✓ OK");
+        printf("\n");
+        fflush(stdout);
+    }
+    
     return nv;
 }
 /* validate solution ---------------------------------------------------------*/
