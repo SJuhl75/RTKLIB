@@ -1,0 +1,43 @@
+diff --git a/lib/CMakeLists.txt b/lib/CMakeLists.txt
+index 3f6888b..c3b613a 100644
+--- a/lib/CMakeLists.txt
++++ b/lib/CMakeLists.txt
+@@ -44,6 +44,7 @@ set(SOURCES
+ include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include/ )
+ 
+ add_library(${NEQUICK_LIB_NAME} ${SOURCES})
++set_property(TARGET ${NEQUICK_LIB_NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)
+ target_include_directories(${NEQUICK_LIB_NAME} PUBLIC include)
+ install(TARGETS ${NEQUICK_LIB_NAME} DESTINATION lib)
+ install(FILES include/NeQuickG_JRC.h DESTINATION include)
+diff --git a/test/unit_test/test.c b/test/unit_test/test.c
+index 9260c4b..0ae9329 100755
+--- a/test/unit_test/test.c
++++ b/test/unit_test/test.c
+@@ -26,15 +26,21 @@
+ 
+ int main(int argc, char* argv[]){
+ 
+-  const char* const pModip_file = argv[1];
+-  const char* const pCCIR_folder = argv[2];
+-
+-  (void)pModip_file;
+-  (void)pCCIR_folder;
++  const char* pModip_file = "";
++  const char* pCCIR_folder = "";
+ 
++#ifndef FTR_MODIP_CCIR_AS_CONSTANTS
+   if (argc != 3) {
++    fprintf(stderr, "usage: %s <modip_file> <CCIR_folder>\n", argv[0]);
+     return 2;
+   }
++  pModip_file = argv[1];
++  pCCIR_folder = argv[2];
++#else
++  /* MODIP grid and CCIR data are compiled in: no arguments required. */
++  (void)argc;
++  (void)argv;
++#endif
+ 
+   bool ret = true;
+ 
