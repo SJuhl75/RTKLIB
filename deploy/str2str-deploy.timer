@@ -1,0 +1,11 @@
+[Unit]
+Description=Fallback-Pruefung fuer str2str_static (falls inotify nicht greift)
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+AccuracySec=5s
+Unit=str2str-deploy.service
+
+[Install]
+WantedBy=timers.target

@@ -39,9 +39,15 @@ set(DIR_SRCS_RTKLIB_RCV
 )
 list(APPEND DIR_SRCS ${DIR_SRCS_RTKLIB} ${DIR_SRCS_RTKLIB_RCV})
 
-add_library(rtklib SHARED ${DIR_SRCS} rtklib.h)
-set_property(TARGET rtklib PROPERTY C_STANDARD 99)
+add_library(rtklib_obj OBJECT ${DIR_SRCS} rtklib.h)
+set_property(TARGET rtklib_obj PROPERTY C_STANDARD 99)
+set_property(TARGET rtklib_obj PROPERTY POSITION_INDEPENDENT_CODE ON)
+target_include_directories(rtklib_obj
+    PUBLIC ${PROJECT_SOURCE_DIR}/include
+)
 
+add_library(rtklib SHARED $<TARGET_OBJECTS:rtklib_obj>)
+set_property(TARGET rtklib PROPERTY C_STANDARD 99)
 
 target_include_directories(rtklib
     PUBLIC ${PROJECT_SOURCE_DIR}/include
@@ -54,4 +60,21 @@ else()
   target_link_libraries(rtklib m pthread json-c nequick)
   add_definitions(-DDLL)
 endif()
+
+# Selbstenthaltene str2str-Variante: statische librtklib, keine .so zur Laufzeit.
+# Opt-in ueber -DBUILD_STATIC_STR2STR=ON (siehe scripts/build-str2str.sh --static).
+if(BUILD_STATIC_STR2STR)
+  add_library(rtklib_static STATIC $<TARGET_OBJECTS:rtklib_obj>)
+  set_property(TARGET rtklib_static PROPERTY C_STANDARD 99)
+  set_target_properties(rtklib_static PROPERTIES OUTPUT_NAME rtklib)
+  target_include_directories(rtklib_static
+      PUBLIC ${PROJECT_SOURCE_DIR}/include
+  )
+  if(WIN32)
+    target_link_libraries(rtklib_static wsock32 ws2_32 winmm json-c nequick)
+  else()
+    target_link_libraries(rtklib_static m pthread json-c nequick)
+  endif()
+endif()
+
 install(TARGETS rtklib RUNTIME DESTINATION lib)

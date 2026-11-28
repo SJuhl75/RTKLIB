@@ -1,0 +1,11 @@
+[Unit]
+Description=RTKLIB str2str Deploy (neue str2str_static aktivieren)
+Documentation=file:/datastore22/GitHub/RTKLIB/deploy/README.md
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/str2str-deploy.sh
+Nice=10
+IOSchedulingClass=best-effort
+IOSchedulingPriority=7

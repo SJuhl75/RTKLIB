@@ -1,0 +1,9 @@
+# u-blox GNSS (Vendor 1546) fuer die Gruppe dialout zugaenglich machen.
+# Nur noetig, wenn /dev/ttyACM* nicht bereits root:dialout 0660 ist.
+#
+# Installation:
+#   sudo cp 99-u-blox.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules
+#   sudo udevadm trigger --subsystem-match=tty
+#   (Gerät einmal ab- und wieder anstecken)
+SUBSYSTEM=="tty", ATTRS{idVendor}=="1546", GROUP="dialout", MODE="0660"

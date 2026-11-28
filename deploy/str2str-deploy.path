@@ -1,0 +1,9 @@
+[Unit]
+Description=Beobachtet bin/str2str_static auf Aenderungen
+
+[Path]
+PathChanged=/datastore22/GitHub/RTKLIB/bin/str2str_static
+Unit=str2str-deploy.service
+
+[Install]
+WantedBy=multi-user.target

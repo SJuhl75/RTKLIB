@@ -27,6 +27,13 @@ if (UNIX)
   add_executable(str2str str2str/str2str.c)
   target_link_libraries(str2str rtklib nequick pthread)
   install(TARGETS str2str RUNTIME DESTINATION bin)
+
+  if(BUILD_STATIC_STR2STR)
+    add_executable(str2str_static str2str/str2str.c)
+    target_link_libraries(str2str_static rtklib_static nequick pthread)
+    set_target_properties(str2str_static PROPERTIES OUTPUT_NAME str2str_static)
+    install(TARGETS str2str_static RUNTIME DESTINATION bin)
+  endif()
 endif()
 
 # add additional libraries to compile on windows

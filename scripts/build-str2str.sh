@@ -1,21 +1,75 @@
 #!/usr/bin/env bash
-# Baut nur str2str + librtklib.so (ohne Qt) fuer den lokalen Betrieb.
+# Baut str2str (optional selbstenthalten) fuer den lokalen Betrieb.
 #
-#   ./scripts/build-str2str.sh
-#   BUILD_DIR=/tmp/rtk-build JOBS=4 ./scripts/build-str2str.sh
+#   ./scripts/build-str2str.sh                  # dynamisch, Host-Toolchain
+#   ./scripts/build-str2str.sh --static         # statische librtklib, Host-Toolchain
+#   ./scripts/build-str2str.sh --static --jammy # im ubuntu:22.04-Container (glibc 2.35)
 #
-# Benoetigt: gcc/make, cmake, json-c-Header (libjson-c-dev oder ~/.local),
-#            BLAS/LAPACK (Dev-Paket oder Runtime-lib*.so.3), NeQuickJRC-Submodul.
+# Optionen:
+#   --static   baut str2str_static (BUILD_STATIC_STR2STR=ON)
+#   --jammy    baut in Docker ubuntu:22.04 (fuer Hosts mit aelterer glibc)
+#   -h|--help  diese Hilfe
+#
+# Umgebung: BUILD_DIR, JOBS, CMAKE, BLAS_LIBRARIES, LAPACK_LIBRARIES
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build-str2str}"
 JOBS="${JOBS:-$(nproc)}"
+STATIC=0
+JAMMY=0
 
-# --- cmake finden (System, venv oder ~/.venvs) -------------------------------
+usage() {
+    sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+}
+
+for arg in "$@"; do
+    case "$arg" in
+        --static) STATIC=1 ;;
+        --jammy)  JAMMY=1; STATIC=1 ;;
+        -h|--help) usage; exit 0 ;;
+        *) echo "FEHLER: unbekannte Option '$arg'" >&2; usage; exit 2 ;;
+    esac
+done
+
+TARGET="str2str"
+[ "$STATIC" = 1 ] && TARGET="str2str_static"
+
+case "$BUILD_DIR" in
+    "$ROOT"/*) REL_BUILD="${BUILD_DIR#"$ROOT"/}" ;;
+    *) echo "FEHLER: BUILD_DIR muss unter $ROOT liegen" >&2; exit 2 ;;
+esac
+
+# --- Variante 1: Build im ubuntu:22.04-Container (glibc 2.35) ----------------
+if [ "$JAMMY" = 1 ]; then
+    command -v docker >/dev/null 2>&1 || { echo "FEHLER: docker nicht gefunden" >&2; exit 1; }
+    # Docker im LXC hat oft kein DNS; Gateway als Resolver + IPv4 erzwingen.
+    DOCKER_DNS="${DOCKER_DNS:-$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')}"
+    DNS_ARG=""
+    [ -n "$DOCKER_DNS" ] && DNS_ARG="--dns $DOCKER_DNS"
+    echo "==> Docker ubuntu:22.04, Ziel $TARGET, Build-Verzeichnis $REL_BUILD (DNS: ${DOCKER_DNS:-auto})"
+    docker run --rm $DNS_ARG -v "$ROOT:/src" -w /src ubuntu:22.04 bash -c "
+        set -e
+        export DEBIAN_FRONTEND=noninteractive
+        # Minimal-Image hat nur 'main'; universe fuer BLAS/LAPACK ergaenzen
+        sed -i 's/^deb \(.*\) main restricted\$/deb \1 main restricted universe/' /etc/apt/sources.list || true
+        apt-get -o Acquire::ForceIPv4=true update -qq
+        apt-get -o Acquire::ForceIPv4=true install -y -qq \
+            build-essential cmake libjson-c-dev libblas-dev liblapack-dev >/dev/null
+        cmake -S . -B '$REL_BUILD' -DCMAKE_BUILD_TYPE=Release -DBUILD_STATIC_STR2STR=ON
+        cmake --build '$REL_BUILD' --target '$TARGET' -j\$(nproc)
+        echo '--- ldd:'; ldd './bin/$TARGET'
+        './bin/$TARGET' -h >/dev/null && echo '--- Hilfe: OK'
+    "
+    echo
+    echo "fertig: $ROOT/bin/$TARGET"
+    exit 0
+fi
+
+# --- Variante 2: lokaler Build ----------------------------------------------
 CMAKE="${CMAKE:-}"
 if [ -z "$CMAKE" ]; then
-    for c in "$HOME/.venvs/cmake/bin/cmake" /usr/bin/cmake /usr/local/bin/cmake; do
+    for c in /usr/bin/cmake /usr/local/bin/cmake "$HOME/.venvs/cmake/bin/cmake"; do
         if [ -x "$c" ]; then CMAKE="$c"; break; fi
     done
 fi
@@ -24,7 +78,7 @@ if [ -z "$CMAKE" ] && command -v cmake >/dev/null 2>&1; then
 fi
 [ -n "$CMAKE" ] || { echo "FEHLER: cmake nicht gefunden" >&2; exit 1; }
 
-# --- json-c-Header finden (System oder ~/.local) -----------------------------
+# json-c: System-Header oder lokaler Build in ~/.local
 EXTRA_INCLUDE=""
 EXTRA_LIB=""
 if [ ! -f /usr/include/json-c/json.h ]; then
@@ -37,7 +91,6 @@ if [ ! -f /usr/include/json-c/json.h ]; then
     fi
 fi
 
-# --- BLAS/LAPACK: Dev-Symlink bevorzugt, sonst Runtime-.so.3 -----------------
 pick_lib() {
     local name="$1" p
     for p in /usr/lib/x86_64-linux-gnu/lib$name.so /usr/lib/aarch64-linux-gnu/lib$name.so /usr/lib/lib$name.so \
@@ -48,24 +101,27 @@ pick_lib() {
 BLAS_LIB="${BLAS_LIBRARIES:-$(pick_lib blas)}"
 LAPACK_LIB="${LAPACK_LIBRARIES:-$(pick_lib lapack)}"
 
-# --- konfigurieren -----------------------------------------------------------
 export CPATH="${EXTRA_INCLUDE:+$EXTRA_INCLUDE:}${CPATH:-}"
 export LIBRARY_PATH="${EXTRA_LIB:+$EXTRA_LIB:}${LIBRARY_PATH:-}"
 
+STATIC_FLAG="OFF"
+[ "$STATIC" = 1 ] && STATIC_FLAG="ON"
+
 "$CMAKE" -S "$ROOT" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
+    -DBUILD_STATIC_STR2STR="$STATIC_FLAG" \
     -DCMAKE_PREFIX_PATH="${EXTRA_LIB%/lib}" \
     -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
     -DCMAKE_INSTALL_RPATH="$ROOT/lib${EXTRA_LIB:+;$EXTRA_LIB}" \
     ${BLAS_LIB:+-DBLAS_LIBRARIES="$BLAS_LIB"} \
     ${LAPACK_LIB:+-DLAPACK_LIBRARIES="$LAPACK_LIB"}
 
-# --- bauen -------------------------------------------------------------------
-"$CMAKE" --build "$BUILD_DIR" --target str2str -j"$JOBS"
+"$CMAKE" --build "$BUILD_DIR" --target "$TARGET" -j"$JOBS"
 
 echo
-echo "fertig: $ROOT/bin/str2str"
+echo "fertig: $ROOT/bin/$TARGET"
+ldd "$ROOT/bin/$TARGET" 2>/dev/null | grep -E 'rtklib|not found' || true
 echo
 echo "Beispiel (M8T ueber USB, UBX-Rohdaten als TCP-Server):"
-echo "  $ROOT/bin/str2str -in serial://ttyACM0:115200:8:n:1:off#ubx \\"
-echo "                    -out tcpsvr://:2101#ubx"
+echo "  $ROOT/bin/$TARGET -in serial://ttyACM0:115200:8:n:1:off#ubx \\"
+echo "                     -out tcpsvr://:2101"

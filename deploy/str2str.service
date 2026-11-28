@@ -1,0 +1,24 @@
+[Unit]
+Description=RTKLIB str2str (u-blox M8T -> TCP 5001, NTRIP 5003/rtk2go)
+Documentation=file:/datastore22/GitHub/RTKLIB/deploy/README.md
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=stefan
+Group=stefan
+SupplementaryGroups=dialout
+EnvironmentFile=/etc/rtklib/str2str.env
+ExecStart=/usr/local/sbin/str2str-run.sh
+Restart=always
+RestartSec=2
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ProtectProc=invisible
+UMask=0022
+
+[Install]
+WantedBy=multi-user.target
