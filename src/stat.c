@@ -739,7 +739,7 @@ void	RB_free(ring_buffer_t* rb) { free(rb->buffer); }
 bool	RB_full(ring_buffer_t* rb) { return rb->count == rb->size; }
 int64_t	RB_size(ring_buffer_t* rb) { return rb->count; }
 void	RB_init(ring_buffer_t* rb, int64_t size) {
-	rb->buffer	= calloc(0,sizeof(int8_t) * size);
+	rb->buffer	= calloc(size, sizeof(int8_t));
 	rb->buffer_end	= rb->buffer + size;
 	rb->size 	= size;
 	rb->data_start 	= rb->data_end = rb->buffer;

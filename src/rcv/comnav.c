@@ -261,7 +261,7 @@ static int decode_rangecmpb(raw_t *raw)
         
         if ((wavelen=satwavelen(sat,freq,&raw->nav))<=0.0) {
             if (sys==SYS_GLO) wavelen=CLIGHT/(freq==0?FREQ1_GLO:FREQ2_GLO);
-            else wavelen=lam_carr[freq];
+            else continue; /* skip if wavelength unknown */
         }
         adr=I4(p+12)/256.0;
         adr_rolls=(psr/wavelen+adr)/MAXVAL;
@@ -451,7 +451,7 @@ static int decode_ionutcb(raw_t *raw)
     raw->nav.utc_gps[1]=R8(p+80);
     raw->nav.utc_gps[2]=U4(p+68);
     raw->nav.utc_gps[3]=U4(p+64);
-    raw->nav.leaps =I4(p+96);
+    raw->nav.utc_gps[4]=I4(p+96);
     return 9;
 }
 /* decode rawwaasframeb ------------------------------------------------------*/
@@ -647,7 +647,7 @@ static int decode_qzssionutcb(raw_t *raw)
     raw->nav.utc_qzs[1]=R8(p+80);
     raw->nav.utc_qzs[2]=U4(p+68);
     raw->nav.utc_qzs[3]=U4(p+64);
-    raw->nav.leaps =I4(p+96);
+    raw->nav.utc_qzs[4]=I4(p+96);
     return 9;
 }
 /* decode galephemerisb ------------------------------------------------------*/

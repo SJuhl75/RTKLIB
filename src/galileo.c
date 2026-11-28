@@ -1,6 +1,6 @@
 #include "rtklib.h"
 
-#include "NeQuickG_JRC.h"
+#include <NeQuickG_JRC.h> // Ensure the library is installed and the include path is set in your build system
 
 
 extern void compute_sat_pos_from_az_el(const double pos[3], double az, double el, double sat_pos[3]) {

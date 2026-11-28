@@ -1312,9 +1312,9 @@ extern int init_raw(raw_t *raw, int format)
     seph_t seph0={0};
     sbsmsg_t sbsmsg0={0};
     int i,j,ret=1;
-
+    
     trace(3,"init_raw: format=%d\n",format);
-
+    
     raw->time=time0;
     raw->ephset=raw->ephsat=0;
     raw->sbsmsg=sbsmsg0;
@@ -1326,8 +1326,6 @@ extern int init_raw(raw_t *raw, int format)
             raw->lockt[i][j]=0.0;
             raw->halfc[i][j]=0;
             raw->lockflag[i][j]=0;
-            raw->cphase[i][j] = (ring_buffer_t *) malloc(sizeof(ring_buffer_t));
-            RB_init(raw->cphase[i][j],37);
         }
         raw->icpp[i]=raw->off[i]=raw->prCA[i]=raw->dpCA[i]=0.0;
     }
@@ -1340,7 +1338,7 @@ extern int init_raw(raw_t *raw, int format)
     raw->opt[0]='\0';
     raw->format=-1;
     raw->rcvtype=0;
-
+    
     raw->obs.data =NULL;
     raw->obuf.data=NULL;
     raw->nav.eph  =NULL;
@@ -1348,7 +1346,7 @@ extern int init_raw(raw_t *raw, int format)
     raw->nav.geph =NULL;
     raw->nav.seph =NULL;
     raw->rcv_data =NULL;
-
+    
     if (!(raw->obs.data =(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
         !(raw->obuf.data=(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
         !(raw->nav.eph  =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*2))||
@@ -1376,6 +1374,17 @@ extern int init_raw(raw_t *raw, int format)
         raw->sta.pos[i]=raw->sta.del[i]=0.0;
     }
     raw->sta.hgt=0.0;
+
+    if (MAXPRNGLO > 0) {
+      raw->nav.geph = (geph_t *)malloc(sizeof(geph_t) * MAXPRNGLO);
+      if (raw->nav.geph == NULL) {
+        free_raw(raw);
+        return 0;
+      }
+      geph_t geph0 = {0, -1};
+      for (int i = 0; i < MAXPRNGLO; i++) raw->nav.geph[i] = geph0;
+    }
+    raw->nav.ng = raw->nav.ngmax = MAXPRNGLO;
 
     /* initialize receiver dependent data */
     raw->format=format;
@@ -1424,6 +1433,16 @@ extern void free_raw(raw_t *raw)
 extern int input_raw(raw_t *raw, int format, uint8_t data)
 {
     trace(5,"input_raw: format=%d data=0x%02x\n",format,data);
+
+    /* Safety check: validate input raw structure before processing */
+    if (!raw) {
+        trace(1,"input_raw: invalid raw pointer\n");
+        return 0;
+    }
+    if (!raw->buff) {
+        trace(1,"input_raw: raw buffer not allocated\n");
+        return 0;
+    }
 
     switch (format) {
         case STRFMT_OEM4 : return input_oem4 (raw,data);

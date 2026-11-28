@@ -21,9 +21,9 @@ LDLIBS += $(shell pkg-config --libs json-c)
 all        : rtkrcv
 rtkrcv     : rtkrcv.o vt.o rtkcmn.o trace.o rtksvr.o rtkpos.o geoid.o solution.o lambda.o
 rtkrcv     : sbas.o stream.o rcvraw.o rtcm.o preceph.o options.o pntpos.o ppp.o ppp_ar.o
-rtkrcv     : novatel.o ublox.o swiftnav.o crescent.o skytraq.o gw10.o javad.o nvs.o binex.o
-rtkrcv     : rt17.o ephemeris.o rinex.o ionex.o rtcm2.o rtcm3.o rtcm3e.o qzslex.o sirf.o
-rtkrcv     : ppp_corr.o tides.o septentrio.o cmr.o tersus.o comnav.o chrony.o stat.o ssr_ion.o unicore.o
+rtkrcv     : novatel.o ublox.o swiftnav.o crescent.o skytraq.o javad.o nvs.o binex.o
+rtkrcv     : rt17.o ephemeris.o rinex.o ionex.o rtcm2.o rtcm3.o rtcm3e.o sirf.o
+rtkrcv     : tides.o septentrio.o tersus.o comnav.o chrony.o stat.o ssr_ion.o unicore.o
 
 rtkrcv.o   : ../rtkrcv.c
 	$(CC) -c $(CFLAGS) ../rtkrcv.c

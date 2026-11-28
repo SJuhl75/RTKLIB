@@ -2682,15 +2682,30 @@ extern void strinit(stream_t *stream)
 {
     tracet(3,"strinit:\n");
     
-    stream->type=0;
-    stream->mode=0;
-    stream->state=0;
-    stream->inb=stream->inr=stream->outb=stream->outr=0;
-    stream->tick_i=stream->tick_o=stream->tact=stream->inbt=stream->outbt=0;
+    if (!stream) {
+        tracet(1,"strinit: invalid stream pointer\n");
+        return;
+    }
+    
+    /* Initialize lock first */
     rtklib_initlock(&stream->lock);
-    stream->port=NULL;
-    stream->path[0]='\0';
-    stream->msg [0]='\0';
+    
+    /* Initialize key fields */
+    stream->type   = 0;
+    stream->mode   = 0;
+    stream->state  = 0;
+    stream->inb    = 0;
+    stream->inr    = 0;
+    stream->outb   = 0;
+    stream->outr   = 0;
+    stream->tick_i = 0;
+    stream->tick_o = 0;
+    stream->tact   = 0;
+    stream->inbt   = 0;
+    stream->outbt  = 0;
+    stream->port   = NULL;
+    stream->path[0]= '\0';
+    stream->msg[0] = '\0';
 }
 /* open stream -----------------------------------------------------------------
 *

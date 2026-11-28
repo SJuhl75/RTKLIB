@@ -1,0 +1,64 @@
+log on: single
+rtkrcv> 
+option pos1-posmode changed. restart to enable it
+rtkrcv> 
+
+[1mParameter                   : Value[0m
+rtklib version              : EX 2.5.0
+rtk server thread           : 0
+rtk server state            : stop
+processing cycle (ms)       : 0
+positioning mode            : kinematic
+frequencies                 : L1+L2
+accumulated time to run     : 00:00:00.0
+cpu time for a cycle (ms)   : 0
+missing obs data count      : 0
+bytes in input buffer       : 0,0
+# of input data rover       : obs(0),nav(0),gnav(0),ion(0),sbs(0),pos(0),dgps(0),ssr(0),err(0)
+# of input data base        : obs(0),nav(0),gnav(0),ion(0),sbs(0),pos(0),dgps(0),ssr(0),err(0)
+# of input data corr        : obs(0),nav(0),gnav(0),ion(0),sbs(0),pos(0),dgps(0),ssr(0),err(0)
+# of rtcm messages rover    : 
+# of rtcm messages base     : 
+# of rtcm messages corr     : 
+solution status             : -
+time of receiver clock rover: -
+time sys offset (ns)        : 0.000,0.000,0.000,0.000
+solution interval (s)       : 0.000
+age of differential (s)     : 0.000
+ratio for ar validation     : 0.000
+# of satellites rover       : 0
+# of satellites base        : 0
+# of valid satellites       : 0
+GDOP/PDOP/HDOP/VDOP         : 0.0,0.0,0.0,0.0
+# of real estimated states  : 9
+# of all estimated states   : 417
+pos xyz single (m) rover    : 0.000,0.000,0.000
+pos llh single (deg,m) rover: 0.00000000,0.00000000,0.000
+vel enu (m/s) rover         : 0.000,0.000,0.000
+pos xyz float (m) rover     : 0.000,0.000,0.000
+pos xyz float std (m) rover : 0.000,0.000,0.000
+pos xyz fixed (m) rover     : 0.000,0.000,0.000
+pos xyz fixed std (m) rover : 0.000,0.000,0.000
+pos xyz (m) base            : 0.000,0.000,0.000
+pos llh (deg,m) base        : 0.00000000,0.00000000,0.000
+# of average single pos base: 0
+ant type rover              : 
+ant delta rover             : 0.0000 0.0000 0.0000
+ant type base               : 
+ant delta base              : 0.0000 0.0000 0.0000
+vel enu (m/s) base          : 0.000,0.000,0.000
+baseline length float (m)   : 0.000
+baseline length fixed (m)   : 0.000
+last time mark              : -
+receiver time mark count    : 0
+rtklib time mark count      : 0
+rtkrcv> 
+option pos1-posmode changed. restart to enable it
+rtkrcv> 
+unknown help: set
+rtkrcv> 
+specify option type
+rtkrcv> 
+pos1-posmode (0:single,1:dgps,2:kinematic,3:static,4:static-start,5:movingbase,6:fixed,7:ppp-kine,8:ppp-static,9:ppp-fixed): 
+option pos1-posmode changed. restart to enable it
+rtkrcv> 

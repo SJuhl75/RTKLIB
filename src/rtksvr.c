@@ -774,10 +774,23 @@ extern int rtksvrinit(rtksvr_t *svr)
     gtime_t time0={0};
     sol_t  sol0 ={{0}};
     eph_t  eph0 ={0,-1,-1};
+    geph_t geph0={0};
     seph_t seph0={0};
     int i,j;
 
     tracet(3,"rtksvrinit:\n");
+
+    /* CRITICAL: Validate svr structure pointer alignment and size */
+    if (!svr) {
+        tracet(1,"rtksvrinit: svr is NULL\n");
+        return 0;
+    }
+    
+    /* Check pointer is reasonably aligned */
+    if ((uintptr_t)svr % sizeof(void*) != 0) {
+        tracet(1,"rtksvrinit: svr pointer misaligned: %p\n", svr);
+        return 0;
+    }
 
     svr->state=svr->cycle=svr->nmeacycle=svr->nmeareq=0;
     for (i=0;i<3;i++) svr->nmeapos[i]=0.0;
@@ -802,17 +815,30 @@ extern int rtksvrinit(rtksvr_t *svr)
     svr->cputime=svr->prcout=svr->nave=0;
     for (i=0;i<3;i++) svr->rb_ave[i]=0.0;
 
-    memset(&svr->nav,0,sizeof(nav_t));
-    memset(&svr->obs,0,sizeof(svr->obs));
+    /* Initialize nav structure using loop instead of memset */
+    svr->nav.n =svr->nav.nmax =0;
+    svr->nav.na=svr->nav.namax=0;
+    svr->nav.ns=svr->nav.nsmax=0;
+    
+    /* Initialize obs structure using loop instead of memset */
+    for (i=0;i<3;i++) {
+        for (j=0;j<MAXOBSBUF;j++) {
+            svr->obs[i][j].n=0;
+            svr->obs[i][j].data=NULL;
+        }
+    }
     if (!(svr->nav.eph =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*4 ))||
+        !(svr->nav.geph=(geph_t *)malloc(sizeof(geph_t)*MAXPRNGLO*2))||
         !(svr->nav.seph=(seph_t *)malloc(sizeof(seph_t)*NSATSBS*2))) {
         tracet(1,"rtksvrinit: malloc error\n");
         rtksvrfree(svr);
         return 0;
     }
     for (i=0;i<MAXSAT*4 ;i++) svr->nav.eph [i]=eph0;
+    for (i=0;i<MAXPRNGLO*2;i++) svr->nav.geph[i]=geph0;
     for (i=0;i<NSATSBS*2;i++) svr->nav.seph[i]=seph0;
     svr->nav.n =svr->nav.nmax =MAXSAT *4;
+    svr->nav.ng=svr->nav.ngmax=MAXPRNGLO*2;
     svr->nav.ns=svr->nav.nsmax=NSATSBS*2;
 
     for (i=0;i<3;i++) for (j=0;j<MAXOBSBUF;j++) {
@@ -822,9 +848,23 @@ extern int rtksvrinit(rtksvr_t *svr)
             return 0;
         }
     }
+    /* Initialize critical pointer fields in raw/rtcm structures (don't memset - too large!) */
     for (i=0;i<3;i++) {
-        memset(svr->raw +i,0,sizeof(raw_t ));
-        memset(svr->rtcm+i,0,sizeof(rtcm_t));
+        /* raw_t critical pointers */
+        svr->raw[i].obs.data=NULL;
+        svr->raw[i].obuf.data=NULL;
+        svr->raw[i].nav.eph=NULL;
+        svr->raw[i].nav.alm=NULL;
+        svr->raw[i].nav.geph=NULL;
+        svr->raw[i].nav.seph=NULL;
+        svr->raw[i].rcv_data=NULL;
+        
+        /* rtcm_t critical pointers */
+        svr->rtcm[i].dgps=NULL;
+        svr->rtcm[i].obs.data=NULL;
+        svr->rtcm[i].nav.eph=NULL;
+        svr->rtcm[i].nav.geph=NULL;
+        svr->rtcm[i].nav.seph=NULL;
     }
     for (i=0;i<MAXSTRRTK;i++) strinit(svr->stream+i);
 
@@ -917,6 +957,16 @@ extern int rtksvrstart(rtksvr_t *svr, int cycle, int buffsize, int *strs,
     tracet(3,"rtksvrstart: cycle=%d buffsize=%d navsel=%d nmeacycle=%d nmeareq=%d\n",
            cycle,buffsize,navsel,nmeacycle,nmeareq);
 
+    /* CRITICAL: Validate input pointer before any dereference */
+    if (!svr) {
+        sprintf(errmsg,"svr pointer is NULL");
+        return 0;
+    }
+    if (!errmsg) {
+        trace(1,"rtksvrstart: errmsg buffer is NULL\n");
+        return 0;
+    }
+
     if (svr->state) {
         sprintf(errmsg,"server already started");
         return 0;
@@ -953,8 +1003,16 @@ extern int rtksvrstart(rtksvr_t *svr, int cycle, int buffsize, int *strs,
         strcpy(svr->cmds_periodic[i],!cmds_periodic[i]?"":cmds_periodic[i]);
 
         /* initialize receiver raw and rtcm control */
-        init_raw(svr->raw+i,formats[i]);
-        init_rtcm(svr->rtcm+i);
+        if (!init_raw(svr->raw+i,formats[i])) {
+            tracet(1,"rtksvrstart: init_raw error for format=%d\n",formats[i]);
+            sprintf(errmsg,"init_raw failed for format %d",formats[i]);
+            return 0;
+        }
+        if (!init_rtcm(svr->rtcm+i)) {
+            tracet(1,"rtksvrstart: init_rtcm error for format=%d\n",formats[i]);
+            sprintf(errmsg,"init_rtcm failed for format %d",formats[i]);
+            return 0;
+        }
 
         /* set receiver and rtcm option */
         strcpy(svr->raw [i].opt,rcvopts[i]);

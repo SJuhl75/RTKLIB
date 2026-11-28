@@ -508,8 +508,13 @@ static void *strsvrthread(void *arg)
             
             /* write data to output streams */
             for (i=1;i<svr->nstr;i++) {
-                if (svr->conv[i-1]) {
-                    strconv(svr->stream+i,svr->conv[i-1],svr->buff,n);
+                /* protect access to conv[] array from concurrent modification */
+                rtklib_lock(&svr->lock);
+                strconv_t *conv=svr->conv[i-1];  /* make local copy under lock */
+                rtklib_unlock(&svr->lock);
+                
+                if (conv) {
+                    strconv(svr->stream+i,conv,svr->buff,n);
                 }
                 else {
                     strwrite(svr->stream+i,svr->buff,n);

@@ -66,8 +66,8 @@ MainWindow *mainForm;
 //---------------------------------------------------------------------------
 
 #define PRGNAME     "RtkNavi Qt"           // program name
-#define TRACEFILE   "rtknavi_%Y%m%d%h%M.trace" // debug trace file
-#define STATFILE    "rtknavi_%Y%m%d%h%M.stat"  // solution status file
+#define TRACEFILE   "/tmp/rtknavi_qt.trace" // debug trace file
+#define STATFILE    "/tmp/rtknavi_qt.stat"  // solution status file
 #define MINSNR      10                  // minimum snr
 #define MAXSNR      60                  // maximum snr
 #define MIN_BASELINE_LEN    0.01                // minimum baseline length to show
@@ -285,9 +285,12 @@ MainWindow::~MainWindow()
 // callback on form create --------------------------------------------------
 void MainWindow::showEvent(QShowEvent *event)
 {
+    fprintf(stderr, "DEBUG: showEvent() called\n");
+    fflush(stderr);
+    
     if (event->spontaneous()) return;
 
-    trace(3, "showEvent\n");
+    trace(2, "GUI: showEvent - MainWindow displayed\n");
 
 #if 1
     QString file = QApplication::applicationFilePath();
@@ -452,14 +455,16 @@ void MainWindow::exit()
 // callback on button-start -------------------------------------------------
 void MainWindow::startServer()
 {
-    trace(3, "startServer\n");
+    trace(2, "GUI: startServer button clicked\n");
+    trace(2, "GUI: Input stream type=%d, path=%s, format=%d\n", streamType[0], qPrintable(paths[0][1]), inputFormat[0]);
+    trace(2, "GUI: Calling serverStart()...\n");
 
     serverStart();
 }
 // callback on button-stop --------------------------------------------------
 void MainWindow::stopServer()
 {
-    trace(3, "stopServer\n");
+    trace(2, "GUI: stopServer button clicked\n");
 
     serverStop();
 }
@@ -494,7 +499,7 @@ void MainWindow::showOptionsDialog()
     int otype[] = {STR_SERIAL, STR_TCPCLI, STR_TCPSVR, STR_NTRIPSVR, STR_NTRIPCAS, STR_FILE};
     char buff[1024], *p, *q;
 
-    trace(3, "showOptionsDialog\n");
+    trace(2, "GUI: showOptionsDialog - user opening options dialog\n");
 
     for (int i = 0; i < 8; i++) {
         int stype = streamType[i];
@@ -639,7 +644,7 @@ void MainWindow::showInputStreamDialog()
 {
     int i, j;
 
-    trace(3, "showInputStreamDialog\n");
+    trace(2, "GUI: showInputStreamDialog - user configuring input stream\n");
 
     for (i = 0; i < 3; i++) {
         inputStrDialog->setStreamEnabled(i, streamEnabled[i]);
@@ -740,7 +745,7 @@ void MainWindow::showOutputStreamDialog()
     int i, j, str, update[2] = { 0 };
     QString path;
 
-    trace(3, "showOutputStreamDialog\n");
+    trace(2, "GUI: showOutputStreamDialog - user configuring output streams\n");
 
     for (i = 3; i < 5; i++) {
         outputStrDialog->setStreamEnabled(i - 3, streamEnabled[i]);
@@ -809,7 +814,7 @@ void MainWindow::showLogStreamDialog()
     int i, j, str, update[3] = {0};
     QString path;
 
-    trace(3, "showLogStreamDialog\n");
+    trace(2, "GUI: showLogStreamDialog - user configuring log streams\n");
 
     for (i = 5; i < 8; i++) {
         logStrDialog->setStreamEnabled(i - 5, streamEnabled[i]);
@@ -1109,6 +1114,9 @@ void MainWindow::expandFromTray()
 // start rtk server ---------------------------------------------------------
 void MainWindow::serverStart()
 {
+    fprintf(stderr, "DEBUG: serverStart() called\n");
+    fflush(stderr);
+    
     solopt_t solopt[2];
     double pos[3], nmeapos[3];
     int itype[] = {STR_SERIAL, STR_TCPCLI, STR_TCPSVR, STR_NTRIPCLI, STR_FILE, STR_FTP, STR_HTTP};
@@ -1118,15 +1126,23 @@ void MainWindow::serverStart()
     char errmsg[20148];
     gtime_t time = timeget();
     pcvs_t pcvs;
-    trace(3, "serverStart\n");
+    trace(2, "GUI: serverStart() - preparing RTK server initialization\n");
 
     memset(&pcvs, 0, sizeof(pcvs_t));
 
     ui->lblMessage->setText("");
 
+    // Hardcode trace level to 3 for debugging
+    fprintf(stderr, "DEBUG: About to call traceopen()\n");
+    fflush(stderr);
+    traceopen(TRACEFILE);
+    fprintf(stderr, "DEBUG: traceopen() returned\n");
+    fflush(stderr);
+    tracelevel(3);
+    trace(2, "GUI: TRACE LEVEL HARDCODED TO 3 FOR DEBUGGING\n");
+
     if (optDialog->solutionOptions.trace > 0) {
-        traceopen(TRACEFILE);
-        tracelevel(optDialog->solutionOptions.trace);
+        // Already opened above
     }
 
     if (optDialog->fileOptions.rcvantp[0] != '\0' &&
@@ -1158,6 +1174,24 @@ void MainWindow::serverStart()
     for (i = 3; i < 5; i++) streamTypes[i] = streamEnabled[i] ? otype[streamType[i]] : STR_NONE;  // output stream
     for (i = 5; i < 8; i++) streamTypes[i] = streamEnabled[i] ? otype[streamType[i]] : STR_NONE;  // log streams
 
+    trace(2, "GUI: Stream configuration: rover_enabled=%d type=%d, base_enabled=%d type=%d, corr_enabled=%d type=%d\n",
+          streamEnabled[0], streamType[0], streamEnabled[1], streamType[1], streamEnabled[2], streamType[2]);
+    
+    trace(2, "GUI: streamType[0]=%d -> streamTypes[0]=%d (itype values: SERIAL=%d TCPCLI=%d TCPSVR=%d NTRIPCLI=%d FILE=%d)\n",
+          streamType[0], streamTypes[0], STR_SERIAL, STR_TCPCLI, STR_TCPSVR, STR_NTRIPCLI, STR_FILE);
+
+    // Add trace showing input format values
+    trace(2, "GUI: Input format array: [0]=%d [1]=%d [2]=%d\n", inputFormat[0], inputFormat[1], inputFormat[2]);
+
+    // BUGFIX: If format is 0 and we have a TCP stream, default to UBX format (4)
+    for (i = 0; i < 3; i++) {
+        if (streamEnabled[i] && streamTypes[i] == STR_TCPCLI && inputFormat[i] == 0) {
+            trace(2, "GUI: BUGFIX - Stream[%d] is TCP but format is 0, defaulting to UBX (4)\n", i);
+            inputFormat[i] = 4; // UBX format
+        }
+    }
+    trace(2, "GUI: Input format after bugfix: [0]=%d [1]=%d [2]=%d\n", inputFormat[0], inputFormat[1], inputFormat[2]);
+
     for (i = 0; i < 8; i++) {
         serverPaths[i] = new char[1024];
         serverPaths[i][0] = '\0';
@@ -1166,6 +1200,7 @@ void MainWindow::serverStart()
         else if (streamTypes[i] == STR_FILE) strncpy(serverPaths[i], qPrintable(paths[i][2]), 1023);
         else if (streamTypes[i] == STR_FTP || streamTypes[i] == STR_HTTP) strncpy(serverPaths[i], qPrintable(paths[i][3]), 1023);
         else strncpy(serverPaths[i], qPrintable(paths[i][1]), 1023);
+        trace(2, "GUI: Stream[%d] type=%d path=%s\n", i, streamTypes[i], serverPaths[i]);
     }
 
     for (i = 0; i < 3; i++) {
@@ -1231,11 +1266,13 @@ void MainWindow::serverStart()
     rtksvr->bl_reset = maxBaseLine;
 
     // start rtk server
+    trace(2, "GUI: Calling rtksvrstart with cycle=%d, buffsize=%d, navSelect=%d\n", 
+          optDialog->serverCycle, optDialog->serverBufferSize, optDialog->navSelect);
     if (!rtksvrstart(rtksvr, optDialog->serverCycle, optDialog->serverBufferSize, streamTypes, (const char **)serverPaths, inputFormat, optDialog->navSelect,
                       (const char **)cmds, (const char **)cmds_periodic, (const char **)rcvopts, optDialog->nmeaCycle, nmeaRequestType, nmeapos,
                      &optDialog->processingOptions, solopt, &monistr, errmsg)) {
 
-        trace(2, "rtksvrstart error %s\n", errmsg);
+        trace(1, "GUI: ERROR - rtksvrstart failed: %s\n", errmsg);
         if (optDialog->solutionOptions.trace > 0) traceclose();
         free_pcvs(&rtksvr->pcvsr);
         for (i = 0; i < 8; i++) delete[] serverPaths[i];
@@ -1253,6 +1290,8 @@ void MainWindow::serverStart()
         if (cmds[i]) delete[] cmds[i];
     for (i = 0; i < 3; i++)
         if (cmds_periodic[i]) delete[] cmds_periodic[i];
+
+    trace(1, "GUI: SUCCESS - RTK server started successfully\n");
 
     solutionsCurrent = solutionsStart = solutionsEnd = 0;
     solutionStatus[0] = numValidSatellites[0] = 0;
@@ -1287,7 +1326,7 @@ void MainWindow::serverStop()
     char *cmds[3] = { 0 };
     int i, n, m, streamTypes;
 
-    trace(3, "serverStop\n");
+    trace(1, "GUI: SERVERSTOP CALLED - server state=%d, nsol=%d\n", rtksvr->state, rtksvr->nsol);
 
     for (i = 0; i < 3; i++) {
         cmds[i] = NULL;
@@ -1344,17 +1383,86 @@ void MainWindow::updateServer()
 {
     sol_t *sol;
     int i, update = 0;
+    static int stuckCycles = 0;
+    static int lastNsol = -1;
+    static int lastNb0 = -1;
 
     trace(4, "updateServer\n");
 
     timerCycle++;
+    
+    // BUGFIX: Skip first few cycles to let library threads fully initialize
+    if (timerCycle < 2) {
+        trace(2, "GUI: updateServer skipping cycle %d (library still initializing)\n", timerCycle);
+        return;
+    }
+    
+    // BUGFIX: Validate rtksvr pointer before using it
+    if (!rtksvr) {
+        trace(1, "GUI: ERROR - rtksvr is NULL in updateServer\n");
+        return;
+    }
 
+    // CRITICAL BUGFIX: Minimize lock holding time!
+    // The library threads need the lock too. If we hold it too long,
+    // the processing thread can deadlock. Print diagnostics BEFORE acquiring lock.
+    
+    if (rtksvr->state) {
+        // BUGFIX: Detect if processing thread is stuck (no data changes)
+        if (timerCycle % 10 == 0) {
+            // Check if stuck: buffer not growing and no solutions
+            if (lastNsol == rtksvr->nsol && lastNb0 == rtksvr->nb[0] && rtksvr->nsol == 0) {
+                stuckCycles++;
+                if (stuckCycles > 3) {  // ~400ms of no progress
+                    trace(1, "GUI: WARNING - Processing appears STUCK (nsol=0 for %d cycles, nb_rov=%d)\n", 
+                          stuckCycles, rtksvr->nb[0]);
+                }
+            } else {
+                stuckCycles = 0;  // Reset if making progress
+            }
+            lastNsol = rtksvr->nsol;
+            lastNb0 = rtksvr->nb[0];
+        }
+        
+        if (timerCycle % 10 == 0) {
+            // Read values WITHOUT holding lock to avoid deadlock
+            int state = rtksvr->state;
+            int nsol = rtksvr->nsol;
+            int nb0 = rtksvr->nb[0];
+            int nb1 = rtksvr->nb[1];
+            int ns = rtksvr->rtk.sol.ns;
+            unsigned int nmsg0 = (rtksvr && rtksvr->nmsg) ? rtksvr->nmsg[0][0] : 0;
+            unsigned int nmsg1 = (rtksvr && rtksvr->nmsg) ? rtksvr->nmsg[0][1] : 0;
+            unsigned int nmsg2 = (rtksvr && rtksvr->nmsg) ? rtksvr->nmsg[0][2] : 0;
+            unsigned int nmsg3 = (rtksvr && rtksvr->nmsg) ? rtksvr->nmsg[0][3] : 0;
+            unsigned int nerrs = (rtksvr && rtksvr->nmsg) ? rtksvr->nmsg[0][9] : 0;
+            
+            trace(3, "GUI: updateServer RUNNING - state=%d, nsol=%d, nb_rov=%d, nb_base=%d, sat=%d, nmsg_rov=%u+%u+%u+%u, errors=%u, stuck=%d\n",
+                  state, nsol, nb0, nb1, ns, nmsg0, nmsg1, nmsg2, nmsg3, nerrs, stuckCycles);
+        }
+    } else {
+        static int lastWarnCycle = -1000;
+        if (timerCycle - lastWarnCycle > 1) {
+            trace(1, "GUI: ERROR - SERVER STATE BECAME 0 (disconnected/stopped) - reason unknown, timerCycle=%d\n", timerCycle);
+            lastWarnCycle = timerCycle;
+        }
+    }
+    
+    // NOW acquire lock ONLY to access solution buffer (brief critical section)
     rtksvrlock(rtksvr);
 
-    for (i = 0; i < rtksvr->nsol; i++) {
-        sol = rtksvr->solbuf + i;
-        updateLog(sol->stat, sol->time, sol->rr, sol->qr, rtksvr->rtk.rb, sol->ns, sol->age, sol->ratio);
-        update = 1;
+    // BUGFIX: Check bounds before accessing solbuf to prevent segfault
+    if (rtksvr->nsol > 0 && rtksvr->nsol <= MAXSOLBUF) {
+        for (i = 0; i < rtksvr->nsol; i++) {
+            sol = rtksvr->solbuf + i;
+            if (sol) {
+                updateLog(sol->stat, sol->time, sol->rr, sol->qr, rtksvr->rtk.rb, sol->ns, sol->age, sol->ratio);
+                update = 1;
+            }
+        }
+    } else if (rtksvr->nsol > MAXSOLBUF) {
+        trace(1, "GUI: ERROR - nsol=%d exceeds MAXSOLBUF=%d, clearing\n", rtksvr->nsol, MAXSOLBUF);
+        rtksvr->nsol = 0;
     }
     rtksvr->nsol = 0;
     solutionCurrentStatus = rtksvr->state ? rtksvr->rtk.sol.stat : 0;

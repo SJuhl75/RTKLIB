@@ -309,6 +309,12 @@ static int decode_rxmraw(raw_t *raw)
     
     trace(4,"decode_rxmraw: len=%d\n",raw->len);
     
+    /* Safety check: ensure buffer is large enough for minimum message */
+    if (!raw || !raw->buff || raw->len < 20) {
+        trace(2,"decode_rxmraw: invalid buffer len=%d\n", raw ? raw->len : -1);
+        return 0;
+    }
+    
     if (raw->outtype) {
         sprintf(raw->msgtype,"UBX RXM-RAW   (%4d): nsat=%d",raw->len,U1(p+6));
     }
@@ -1201,6 +1207,78 @@ static int decode_rxmsfrbx(raw_t *raw)
         trace(2,"ubx rxmsfrbx sys id error: sys=%d\n",U1(p));
         return -1;
     }
+    prn=U1(p+1)+((sys==SYS_QZS)?192:0);
+    if (!(sat=satno(sys,prn))) {
+        if (sys==SYS_GLO&&prn==255) {
+            return 0; /* suppress error for unknown GLONASS satellite */
+        }
+        trace(2,"ubx rxmsfrbx sat number error: sys=%d prn=%d\n",sys,prn);
+        return -1;
+    }
+    if (sys==SYS_QZS&&raw->len==52) { /* QZSS L1S */
+        sys=SYS_SBS;
+        prn-=10;
+    }
+    switch (sys) {
+        case SYS_GPS: return decode_nav (raw,sat,8);
+        case SYS_QZS: return decode_nav (raw,sat,8);
+        case SYS_GAL:
+          if (U1(p + 2) == 8) {
+            // Signal E6B, E6 CNAV.
+            trace(3, "ubx rxmsfrbx Galileo E6 CNAV unsupported: sys=%d prn=%3d sigid=%d\n", U1(p), U1(p + 1), U1(p + 2));
+            return 0;
+          }
+          if (U1(p + 2) == 3) {
+            // Signal E5a, F/NAV
+            return decode_fnav(raw, sat, 8);
+          }
+          return decode_inav(raw, sat, 8);
+        case SYS_CMP:
+          if (U1(p + 2) == 6) {
+            // Signal B1C, B-CNAV1.
+            trace(3, "ubx rxmsfrbx BDS B-CNAV1 unsupported: sys=%d prn=%3d sigid=%d\n", U1(p), U1(p + 1), U1(p + 2));
+            return 0;
+          }
+          if (U1(p + 2) == 8) {
+            // Signal B2a, B-CNAV2.
+            trace(3, "ubx rxmsfrbx BDS B-CNAV2 unsupported: sys=%d prn=%3d sigid=%d\n", U1(p), U1(p + 1), U1(p + 2));
+            return 0;
+          }
+          return decode_cnav(raw, sat, 8);
+        case SYS_GLO: return decode_gnav(raw,sat,8,U1(p+3));
+        case SYS_SBS: return decode_snav(raw,prn,8);
+    }
+    return 0;
+}
+
+
+/* decode UBX-RXM-SFRBX: raw subframe data (ref [3][4][5]) -------------------*/
+static int scrap_decode_rxmsfrbx(raw_t *raw)
+{
+    uint8_t *p=raw->buff+6;
+    int prn,sat,sys;
+    
+    trace(4,"decode_rxmsfrbx: len=%d\n",raw->len);
+    trace(2,"DEBUG: decode_rxmsfrbx called! len=%d sys_byte=0x%02x prn_byte=0x%02x\n",
+          raw->len, U1(p), U1(p+1));
+    
+    if (raw->outtype) {
+        sprintf(raw->msgtype,"UBX RXM-SFRBX (%4d): sys=%d prn=%3d sigid=%d",raw->len,
+                U1(p),U1(p+1),U1(p+2));
+    }
+    if (!(sys=ubx_sys(U1(p)))) {
+        trace(2,"ubx rxmsfrbx sys id error: sys=%d\n",U1(p));
+        return -1;
+    }
+    
+    /* WORKAROUND: M8T firmware quirk - sometimes sends GPS ephemeris with sys ID 1 (SBAS) */
+    /* Detect by checking if message length matches GPS subframe (always 32 bytes + offset) */
+    if (sys==SYS_SBS && raw->len==48) {
+        /* This is likely mislabeled GPS ephemeris, treat as GPS */
+        trace(3,"ubx rxmsfrbx: Detected mislabeled GPS as SBAS, converting sys to GPS\n");
+        sys = SYS_GPS;
+    }
+    
     prn=U1(p+1)+((sys==SYS_QZS)?192:0);
     if (!(sat=satno(sys,prn))) {
         if (sys==SYS_GLO&&prn==255) {

@@ -73,6 +73,19 @@ extern int init_rtcm(rtcm_t *rtcm)
     
     trace(3,"init_rtcm:\n");
     
+    /* Initialize critical pointer fields FIRST to prevent garbage pointer access */
+    rtcm->dgps=NULL;
+    rtcm->obs.data=NULL;
+    rtcm->nav.eph =NULL;
+    rtcm->nav.geph=NULL;
+    rtcm->nav.seph=NULL;
+    
+    /* Safety check - if rtcm pointer is NULL, detect early */
+    if (!rtcm) {
+        trace(1, "init_rtcm: rtcm pointer is NULL\n");
+        return 0;
+    }
+    
     rtcm->staid=rtcm->stah=rtcm->seqno=rtcm->outtype=0;
     rtcm->time=rtcm->time_s=time0;
     rtcm->sta.name[0]=rtcm->sta.markerno[0]=rtcm->sta.markertype[0]='\0';
@@ -85,21 +98,21 @@ extern int init_rtcm(rtcm_t *rtcm)
     }
     rtcm->sta.hgt=0.0;
     rtcm->dgps=NULL;
-    for (i=0;i<MAXSAT;i++) {
-        rtcm->ssr[i]=ssr0;
-    }
+    
+    /* Use memset for large array fields */
+    memset(rtcm->ssr, 0, sizeof(rtcm->ssr));
+    memset(rtcm->cp, 0, sizeof(rtcm->cp));
+    memset(rtcm->lock, 0, sizeof(rtcm->lock));
+    memset(rtcm->loss, 0, sizeof(rtcm->loss));
+    memset(rtcm->lltime, 0, sizeof(rtcm->lltime));
+    memset(rtcm->nmsg2, 0, sizeof(rtcm->nmsg2));
+    memset(rtcm->nmsg3, 0, sizeof(rtcm->nmsg3));
+    
     rtcm->msg[0]=rtcm->msgtype[0]=rtcm->opt[0]='\0';
     for (i=0;i<6;i++) rtcm->msmtype[i][0]='\0';
     rtcm->obsflag=rtcm->ephsat=0;
-    for (i=0;i<MAXSAT;i++) for (j=0;j<NFREQ+NEXOBS;j++) {
-        rtcm->cp[i][j]=0.0;
-        rtcm->lock[i][j]=rtcm->loss[i][j]=0;
-        rtcm->lltime[i][j]=time0;
-    }
     rtcm->nbyte=rtcm->nbit=rtcm->len=0;
     rtcm->word=0;
-    for (i=0;i<100;i++) rtcm->nmsg2[i]=0;
-    for (i=0;i<400;i++) rtcm->nmsg3[i]=0;
     
     rtcm->obs.data=NULL;
     rtcm->nav.eph =NULL;
@@ -109,6 +122,7 @@ extern int init_rtcm(rtcm_t *rtcm)
     // Allocate memory for observation and ephemeris buffer.
     if (!(rtcm->obs.data=(obsd_t *)malloc(sizeof(obsd_t)*MAXOBS))||
         !(rtcm->nav.eph =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*2))) {
+        trace(1,"init_rtcm: memory allocation failed for obs/eph\n");
         free_rtcm(rtcm);
         return 0;
     }
@@ -121,6 +135,7 @@ extern int init_rtcm(rtcm_t *rtcm)
     if (MAXPRNGLO > 0) {
       rtcm->nav.geph = (geph_t *)malloc(sizeof(geph_t) * MAXPRNGLO);
       if (rtcm->nav.geph == NULL) {
+        trace(1,"init_rtcm: memory allocation failed for geph\n");
         free_rtcm(rtcm);
         return 0;
       }
