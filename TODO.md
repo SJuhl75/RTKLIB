@@ -19,6 +19,13 @@ Basis: `precision` @ `74a94e3f`, Upstream `rtklibexplorer/main` `3887538` vollst
 - [x] NeQuickJRC `unit_test` lauffähig, `ctest` **73/73** → `6cd4bc69`
 - [x] SSRZ-Spezifikation v1.1.3 abgelegt (Geopp-Repo, `cf4c324`)
 - [x] Upstream-PR `mgfernan/NeQuickJRC#1` geöffnet (2026-11-28), `mergeable: clean`
+- [x] **`str2str_static`**: statische `librtklib` (`BUILD_STATIC_STR2STR`),
+      Build via `scripts/build-str2str.sh --static --jammy` (Docker `ubuntu:22.04`);
+      `bin/str2str_static` 1,2 MB, max. `GLIBC_2.34` → `a32f7941`
+- [x] **Deploy-Setup** `deploy/`: `str2str.service` (User `stefan`,
+      `SupplementaryGroups=dialout`, `ProtectProc=invisible`), Path-Unit + Timer,
+      Deploy-Skript mit Hash-Check/Validierung/Rollback/30-s-Log, Installer, udev-Regel
+
 
 ## Offen
 
@@ -40,6 +47,15 @@ Basis: `precision` @ `74a94e3f`, Upstream `rtklibexplorer/main` `3887538` vollst
 - [ ] Epochen-/Orts-Mismatch der Testdaten klären (`FRA1060i_ssr.txt` vs. VRS-Position)
 - [ ] DAB+-Empfangskette (rtl_tcp → Demod → SSRZ) – zurückgestellt
 - [ ] M8T-Anbindung: `str2str -in serial://ttyACM0:115200:8:n:1:off#ubx -out tcpsvr://:2101#ubx`
+
+### Deployment (R720)
+- [ ] `ls -l /dev/ttyACM1` prüfen (`root:dialout 660`?) – sonst `deploy/99-u-blox.rules`
+- [ ] Erstinstallation: `sudo /datastore22/GitHub/RTKLIB/deploy/install-str2str-deploy.sh`
+- [ ] `/etc/rtklib/str2str.env` mit NTRIP-/rtk2go-Credentials füllen
+- [ ] `rc.local`-Eintrag für str2str entfernen (sonst Doppelstart)
+- [ ] Erster Start: `systemctl start str2str`, Ports 5001/5003 prüfen,
+      Log unter `/datastore22/GitHub/RTKLIB/logs/`
+- [ ] Zweiten Deploy testen: `--static --jammy` neu bauen, Path/Timer beobachten, Rollback prüfen
 
 ### Umgebung
 - [x] apt-Pakete installiert (2026-11-28): cmake 3.28, ninja, pkg-config, libjson-c-dev,

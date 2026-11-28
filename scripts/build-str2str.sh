@@ -47,6 +47,8 @@ if [ "$JAMMY" = 1 ]; then
     DOCKER_DNS="${DOCKER_DNS:-$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')}"
     DNS_ARG=""
     [ -n "$DOCKER_DNS" ] && DNS_ARG="--dns $DOCKER_DNS"
+    HOST_UID="$(id -u)"
+    HOST_GID="$(id -g)"
     echo "==> Docker ubuntu:22.04, Ziel $TARGET, Build-Verzeichnis $REL_BUILD (DNS: ${DOCKER_DNS:-auto})"
     docker run --rm $DNS_ARG -v "$ROOT:/src" -w /src ubuntu:22.04 bash -c "
         set -e
@@ -58,6 +60,8 @@ if [ "$JAMMY" = 1 ]; then
             build-essential cmake libjson-c-dev libblas-dev liblapack-dev >/dev/null
         cmake -S . -B '$REL_BUILD' -DCMAKE_BUILD_TYPE=Release -DBUILD_STATIC_STR2STR=ON
         cmake --build '$REL_BUILD' --target '$TARGET' -j\$(nproc)
+        # Artefakte dem aufrufenden Benutzer ueberlassen (Container laeuft als root)
+        chown -R $HOST_UID:$HOST_GID '/src/$REL_BUILD' '/src/bin/$TARGET' 2>/dev/null || true
         echo '--- ldd:'; ldd './bin/$TARGET'
         './bin/$TARGET' -h >/dev/null && echo '--- Hilfe: OK'
     "
