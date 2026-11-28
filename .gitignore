@@ -66,4 +66,5 @@ build
 tmp
 check/*
 build-*/
+logs/
 app/consapp/rnx2rtkp/gcc/*.pos
