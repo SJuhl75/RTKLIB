@@ -17,7 +17,9 @@ fi
 : "${RTK2GO_CRED:?RTK2GO_CRED fehlt in $ENVF}"
 
 BASE="${RTKLIB_BASE:-/datastore22/GitHub/RTKLIB}"
-DEV="${M8T_DEVICE:-/dev/serial/by-id/usb-u-blox_AG_-_www.u-blox.com_u-blox_GNSS_receiver-if00}"
+# RTKLIB praefixiert bei serial:// selbst "/dev/" - daher relativer Geraetepfad
+DEV="${M8T_DEVICE:-serial/by-id/usb-u-blox_AG_-_www.u-blox.com_u-blox_GNSS_receiver-if00}"
+DEV="${DEV#/dev/}"
 BIN=/usr/local/lib/str2str/current/str2str
 
 if [ ! -x "$BIN" ]; then

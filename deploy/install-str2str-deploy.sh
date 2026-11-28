@@ -25,8 +25,9 @@ else
 fi
 # Windows-Zeilenenden entfernen (sonst passen die Variablennamen nicht)
 sed -i 's/\r$//' /etc/rtklib/str2str.env
-chown root:root /etc/rtklib/str2str.env
-chmod 0600 /etc/rtklib/str2str.env
+# Dienst laeuft als stefan: Datei fuer ihn lesbar machen (sonst nur systemd als root)
+chown root:stefan /etc/rtklib/str2str.env
+chmod 0640 /etc/rtklib/str2str.env
 
 echo "==> Verzeichnisse"
 install -d -m 0755 /usr/local/lib/str2str
