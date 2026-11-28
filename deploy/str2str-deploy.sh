@@ -59,7 +59,9 @@ switch_to() {
 }
 
 rollback() {
-    rm -f "$STATEDIR/current.sha256"
+    # Verworfene Version als "gesehen" markieren: sonst deployt der Timer
+    # dieselbe kaputte Datei jede Minute erneut (Restart-/Rollback-Schleife).
+    echo "$new_sha" > "$STATEDIR/current.sha256"
     if [ -n "$prev" ] && [ -d "$prev" ]; then
         log "Rollback auf $(basename "$prev")"
         switch_to "$(basename "$prev")"
@@ -94,3 +96,13 @@ REPORT="$LOGDIR/${STAMP}_str2str.log"
 } > "$REPORT"
 
 log "OK: $STAMP laeuft; Log: $REPORT"
+
+# Alte Versionen aufraeumen (die letzten KEEP behalten, current nie loeschen)
+KEEP="${KEEP:-5}"
+current_target="$(readlink -f "$STATEDIR/current" 2>/dev/null || true)"
+mapfile -t versions < <(ls -1dt "$STATEDIR"/[0-9]* 2>/dev/null || true)
+for d in "${versions[@]:$KEEP}"; do
+    [ "$d" = "$current_target" ] && continue
+    log "entferne alte Version $(basename "$d")"
+    rm -rf "$d"
+done
