@@ -51,12 +51,13 @@ Basis: `precision` @ `74a94e3f`, Upstream `rtklibexplorer/main` `3887538` vollst
 ### Deployment (R720)
 - [x] Deploy-Kette live getestet: `str2str-deploy.path`/`.timer` → Versionierung
       (`/usr/local/lib/str2str/<stamp>`), `current`-Symlink, Restart, 30-s-Log, Rollback
+- [x] `ttyACM1` ist `root:dialout 660` → `SupplementaryGroups=dialout` genügt
+- [x] `rc.local`-Eintrag entfernt (durch Nutzer)
+- [x] Build-Image `rtklib-jammy-build:22.04` (docker create/commit wegen DNS im LXC)
+- [x] Dokumentation `DEPLOY_STR2STR_TO_HOST.md` (Architektur, Logs, Versionen, Rollback, Fehlersuche)
 - [ ] `deploy/str2str-deploy.sh` auf dem Host aktualisieren (Rollback-Schleife + KEEP=5)
 - [ ] `NTRIPC_CRED=` leeren, solange kein lokaler Caster auf 5003 läuft
-- [ ] Echter Docker-Build testen: `./scripts/build-str2str.sh --static --jammy`
-- [ ] `ls -l /dev/ttyACM1` prüfen (`root:dialout 660`?) – sonst `deploy/99-u-blox.rules`
-- [ ] `/etc/rtklib/str2str.env`: rtk2go optional (leer = aus), NTRIP-Host prüfen
-- [ ] `rc.local`-Eintrag für str2str entfernen (sonst Doppelstart)
+- [ ] Rollback-Test auf dem Host mit absichtlich kaputter Drop-Datei
 
 ### Umgebung
 - [x] apt-Pakete installiert (2026-11-28): cmake 3.28, ninja, pkg-config, libjson-c-dev,

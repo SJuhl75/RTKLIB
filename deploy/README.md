@@ -1,5 +1,8 @@
 # str2str-Deployment (Host R720)
 
+Die vollständige Beschreibung – Architektur, Build, Logs, Versionen, Rollback und
+Fehlersuche – steht in **`../DEPLOY_STR2STR_TO_HOST.md`**.
+
 Der Container (`docker2`) baut `bin/str2str_static` in das gemountete
 `/datastore22/GitHub/RTKLIB`. Auf dem Host aktiviert systemd die neue Datei.
 

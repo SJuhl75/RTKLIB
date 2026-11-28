@@ -58,17 +58,31 @@ if [ "$JAMMY" = 1 ]; then
     DOCKER_DNS="${DOCKER_DNS:-$(ip route 2>/dev/null | awk '/^default/{print $3; exit}')}"
     DNS_ARG=""
     [ -n "$DOCKER_DNS" ] && DNS_ARG="--dns $DOCKER_DNS"
+    IMAGE="${JAMMY_IMAGE:-rtklib-jammy-build:22.04}"
     HOST_UID="$(id -u)"
     HOST_GID="$(id -g)"
-    echo "==> Docker ubuntu:22.04, Ziel $TARGET, Build-Verzeichnis $REL_BUILD (DNS: ${DOCKER_DNS:-auto})"
-    docker run --rm $DNS_ARG -v "$ROOT:/src" -w /src ubuntu:22.04 bash -c "
+
+    if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
+        echo "==> baue Build-Image $IMAGE (einmalig, ca. 3 min)"
+        # `docker build` kennt kein --dns; im LXC liefert der Build-Container
+        # keinen Resolver. Daher: Container mit --dns erzeugen, Setup laufen
+        # lassen und als Image committen.
+        SETUP="$ROOT/deploy/jammy-build-setup.sh"
+        cid="$(docker create --dns "${DOCKER_DNS:-8.8.8.8}" \
+               -v "$SETUP:/setup.sh:ro" ubuntu:22.04 bash /setup.sh)" || exit 1
+        if ! docker start -a "$cid"; then
+            docker rm -f "$cid" >/dev/null 2>&1 || true
+            echo "FEHLER: Setup des Build-Images fehlgeschlagen" >&2
+            exit 1
+        fi
+        docker commit "$cid" "$IMAGE" >/dev/null
+        docker rm -f "$cid" >/dev/null 2>&1 || true
+        echo "==> Image fertig: $IMAGE"
+    fi
+
+    echo "==> Docker $IMAGE, Ziel $TARGET, Build-Verzeichnis $REL_BUILD"
+    docker run --rm $DNS_ARG -v "$ROOT:/src" -w /src "$IMAGE" bash -c "
         set -e
-        export DEBIAN_FRONTEND=noninteractive
-        # Minimal-Image hat nur 'main'; universe fuer BLAS/LAPACK ergaenzen
-        sed -i '/^deb /{/universe/!s/ main restricted$/ main restricted universe/}' /etc/apt/sources.list || true
-        apt-get -o Acquire::ForceIPv4=true update -qq
-        apt-get -o Acquire::ForceIPv4=true install -y -qq \
-            build-essential cmake libjson-c-dev libblas-dev liblapack-dev >/dev/null
         cmake -S . -B '$REL_BUILD' -DCMAKE_BUILD_TYPE=Release -DBUILD_STATIC_STR2STR=ON
         cmake --build '$REL_BUILD' --target '$TARGET' -j\$(nproc)
         # Artefakte dem aufrufenden Benutzer ueberlassen (Container laeuft als root)
