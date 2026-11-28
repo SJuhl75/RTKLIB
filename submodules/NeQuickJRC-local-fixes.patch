@@ -1,0 +1,137 @@
+diff --git a/lib/CMakeLists.txt b/lib/CMakeLists.txt
+index 3f6888b..c3b613a 100644
+--- a/lib/CMakeLists.txt
++++ b/lib/CMakeLists.txt
+@@ -44,6 +44,7 @@ set(SOURCES
+ include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include/ )
+ 
+ add_library(${NEQUICK_LIB_NAME} ${SOURCES})
++set_property(TARGET ${NEQUICK_LIB_NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)
+ target_include_directories(${NEQUICK_LIB_NAME} PUBLIC include)
+ install(TARGETS ${NEQUICK_LIB_NAME} DESTINATION lib)
+ install(FILES include/NeQuickG_JRC.h DESTINATION include)
+diff --git a/test/unit_test/test.c b/test/unit_test/test.c
+index 1c48660..f01f33d 100755
+--- a/test/unit_test/test.c
++++ b/test/unit_test/test.c
+@@ -10,6 +10,8 @@
+  * @file
+  */
+ 
++#include <stdio.h>
++
+ #include "NeQuickG_JRC_API_test.h"
+ #include "NeQuickG_JRC_Az_test.h"
+ #include "NeQuickG_JRC_iono_E_layer_test.h"
+@@ -24,52 +26,71 @@
+ 
+ int main(int argc, char* argv[]){
+ 
+-  const char* const pModip_file = argv[1];
+-  const char* const pCCIR_folder = argv[2];
+-
+-  (void)pModip_file;
+-  (void)pCCIR_folder;
++  const char* pModip_file = "";
++  const char* pCCIR_folder = "";
++  bool ret = true;
++  bool ok;
+ 
++#ifndef FTR_MODIP_CCIR_AS_CONSTANTS
+   if (argc != 3) {
++    fprintf(stderr, "usage: %s <modip-file> <ccir-folder>\n", argv[0]);
+     return 1;
+   }
++  pModip_file = argv[1];
++  pCCIR_folder = argv[2];
++#else
++  /* MODIP grid and CCIR data are compiled in: no arguments required. */
++  (void)argc;
++  (void)argv;
++  (void)pModip_file;
++  (void)pCCIR_folder;
++#endif
+ 
+-  bool ret = true;
++  ok = NeQuickG_API_test(pModip_file, pCCIR_folder);
++  printf("%-45s %s\n", "NeQuickG_API_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
+ 
+-  if (!NeQuickG_API_test(pModip_file, pCCIR_folder)) {
+-    ret = false;
+-  }
+-  if (!NeQuickG_modip_test()) {
+-    ret = false;
+-  }
+-  if (!NeQuickG_Az_test()) {
+-    ret = false;
+-  }
+-  if (!NeQuickG_solar_test()) {
+-    ret = false;
+-  }
+-  if (!NeQuickG_iono_E_layer_test()) {
+-    ret = false;
+-  }
+-  if (!NeQuickG_iono_F1_layer_test()) {
+-    ret = false;
+-  }
+-  if (!ITU_F2_layer_coefficients_test()) {
+-    ret = false;
+-  }
+-  if (!NeQuickG_iono_F2_layer_test()) {
+-    ret = false;
+-  }
+-  if (!NeQuickG_iono_layer_thickness_test()) {
+-    ret = false;
+-  }
+-  if (!NeQuickG_iono_layer_amplitudes_test()) {
+-    ret = false;
+-  }
+-  if (!NeQuickG_ray_test()) {
+-    ret = false;
+-  }
+-  return ret;
++  ok = NeQuickG_modip_test();
++  printf("%-45s %s\n", "NeQuickG_modip_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  ok = NeQuickG_Az_test();
++  printf("%-45s %s\n", "NeQuickG_Az_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  ok = NeQuickG_solar_test();
++  printf("%-45s %s\n", "NeQuickG_solar_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  ok = NeQuickG_iono_E_layer_test();
++  printf("%-45s %s\n", "NeQuickG_iono_E_layer_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  ok = NeQuickG_iono_F1_layer_test();
++  printf("%-45s %s\n", "NeQuickG_iono_F1_layer_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  ok = ITU_F2_layer_coefficients_test();
++  printf("%-45s %s\n", "ITU_F2_layer_coefficients_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  ok = NeQuickG_iono_F2_layer_test();
++  printf("%-45s %s\n", "NeQuickG_iono_F2_layer_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  ok = NeQuickG_iono_layer_thickness_test();
++  printf("%-45s %s\n", "NeQuickG_iono_layer_thickness_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  ok = NeQuickG_iono_layer_amplitudes_test();
++  printf("%-45s %s\n", "NeQuickG_iono_layer_amplitudes_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  ok = NeQuickG_ray_test();
++  printf("%-45s %s\n", "NeQuickG_ray_test", ok ? "ok" : "FAIL");
++  ret = ret && ok;
++
++  return ret ? 0 : 1;
+ }
+ #if defined(FTR_MODIP_CCIR_AS_CONSTANTS) && (defined(__GNUC__) || defined(__GNUG__))
+   #pragma GCC diagnostic pop
