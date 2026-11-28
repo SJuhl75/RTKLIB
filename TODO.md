@@ -49,13 +49,14 @@ Basis: `precision` @ `74a94e3f`, Upstream `rtklibexplorer/main` `3887538` vollst
 - [ ] M8T-Anbindung: `str2str -in serial://ttyACM0:115200:8:n:1:off#ubx -out tcpsvr://:2101#ubx`
 
 ### Deployment (R720)
+- [x] Deploy-Kette live getestet: `str2str-deploy.path`/`.timer` → Versionierung
+      (`/usr/local/lib/str2str/<stamp>`), `current`-Symlink, Restart, 30-s-Log, Rollback
+- [ ] `deploy/str2str-deploy.sh` auf dem Host aktualisieren (Rollback-Schleife + KEEP=5)
+- [ ] `NTRIPC_CRED=` leeren, solange kein lokaler Caster auf 5003 läuft
+- [ ] Echter Docker-Build testen: `./scripts/build-str2str.sh --static --jammy`
 - [ ] `ls -l /dev/ttyACM1` prüfen (`root:dialout 660`?) – sonst `deploy/99-u-blox.rules`
-- [ ] Erstinstallation: `sudo /datastore22/GitHub/RTKLIB/deploy/install-str2str-deploy.sh`
-- [ ] `/etc/rtklib/str2str.env` mit NTRIP-/rtk2go-Credentials füllen
+- [ ] `/etc/rtklib/str2str.env`: rtk2go optional (leer = aus), NTRIP-Host prüfen
 - [ ] `rc.local`-Eintrag für str2str entfernen (sonst Doppelstart)
-- [ ] Erster Start: `systemctl start str2str`, Ports 5001/5003 prüfen,
-      Log unter `/datastore22/GitHub/RTKLIB/logs/`
-- [ ] Zweiten Deploy testen: `--static --jammy` neu bauen, Path/Timer beobachten, Rollback prüfen
 
 ### Umgebung
 - [x] apt-Pakete installiert (2026-11-28): cmake 3.28, ninja, pkg-config, libjson-c-dev,
