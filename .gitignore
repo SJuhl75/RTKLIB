@@ -66,4 +66,5 @@ build
 tmp
 check/*
 build-merge/
-app/consapp/rnx2rtkp/gcc/*.posbuild-str2str/
+app/consapp/rnx2rtkp/gcc/*.pos
+build-str2str/
