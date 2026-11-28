@@ -1,0 +1,47 @@
+# TODO – RTKLIB precision fork
+
+Stand: **2026-11-28**
+Basis: `precision` @ `74a94e3f`, Upstream `rtklibexplorer/main` `3887538` vollständig enthalten.
+
+## Erledigt
+
+### 2026-11-28
+- [x] Altbestände gesichtet, gesichert und aufgeräumt
+      (Bundles in `/opt/GitHub/_sicherung`, ~1,5 GB freigegeben)
+- [x] Upstream-Merge `rtklibexplorer/main` (264 Commits) → `b81f951b`
+      - `precision` war an mehreren Stellen defekt: Platzhalter-Stubs in `rtksvr.c`,
+        doppelte Deklarationen, fehlendes `#endif`, undeklariertes `stdpb`,
+        `goto done` ohne Label in `rtkrcv.c` → repariert
+      - `svr->nav.geph`-Allokation ist upstream vorhanden (NULL-Deref dort bereits gefixt)
+- [x] `convbin`-SegFault behoben: `raw->nav.geph` fehlte in `init_raw()` → `8b47ff5a`
+      (ASAN: 0 Fehler; 8 convbin-Tests wieder grün)
+- [x] `str2str`-Only-Buildskript → `03062b65` (`scripts/build-str2str.sh`)
+- [x] NeQuickJRC `unit_test` lauffähig, `ctest` **73/73** → `6cd4bc69`
+- [x] SSRZ-Spezifikation v1.1.3 abgelegt (Geopp-Repo, `cf4c324`)
+- [x] Upstream-PR `mgfernan/NeQuickJRC#1` geöffnet (2026-11-28), `mergeable: clean`
+
+## Offen
+
+### RTKLIB / Upstream
+- [ ] **2026-12-08**: PR #1 nachfassen, falls bis dahin keine Reaktion
+- [ ] Nach Merge von PR #1: Submodul-Zeiger aktualisieren, Patch-Dateien entfernen
+- [ ] Fallback, falls PR nicht angenommen wird: `.gitmodules` auf `SJuhl75/NeQuickJRC` umstellen
+- [ ] IONO-SSR (RTCM 4076/201) als PR an `rtklibexplorer` (Upstream hat `ssr_ion` nicht)
+- [ ] GitHub Actions: x86_64 + arm64 (qemu), `cmake` + `ctest`
+- [ ] `NFREQ` prüfen: reicht 3 für SSRZ (Galileo E6/E5b, BDS-3)?
+- [ ] Qt-GUI bauen (rtknavi/rtkpost) – Pakete siehe Umgebung
+
+### SSRZ / VRS
+- [ ] C++-Prototyp sichten: `~/stemonline/dab-cmdline/example-sj-1/ssrzrcv.cpp`, `main.cpp`
+- [ ] Python-Referenz vs. C++-Ausgabe: bit-exakte Testvektoren aus denselben Captures
+- [ ] **MT1005/1006 (ARP-Koordinaten)** im VRS/NTRIP-Stream ergänzen – sonst kann RTKLIB
+      die virtuelle Basis nicht verankern
+- [ ] VRS-Performance: 269 s/Frame → Ziel < 100 ms (Profil: `ssr2osr()`)
+- [ ] Epochen-/Orts-Mismatch der Testdaten klären (`FRA1060i_ssr.txt` vs. VRS-Position)
+- [ ] DAB+-Empfangskette (rtl_tcp → Demod → SSRZ) – zurückgestellt
+- [ ] M8T-Anbindung: `str2str -in serial://ttyACM0:115200:8:n:1:off#ubx -out tcpsvr://:2101#ubx`
+
+### Umgebung
+- [ ] fehlende apt-Pakete installieren (Liste unten)
+- [ ] `cmake`/`gh` dauerhaft statt venv/`/tmp`
+- [ ] `~/.local`-Build von json-c durch `libjson-c-dev` ersetzen (dann Skript-Fallback unnoetig)
