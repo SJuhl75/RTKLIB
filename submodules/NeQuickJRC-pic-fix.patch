@@ -1,0 +1,26 @@
+NeQuickJRC: PIC-Fix fuer die Einbindung in librtklib.so
+=======================================================
+
+Die statische Bibliothek `nequick` wurde ohne `-fPIC` gebaut. Beim Linken in
+die Shared Library `librtklib.so` scheitert das auf ARM (NanoPi) bzw. bei
+Distributionen mit PIE-Default.
+
+Anzuwenden im Submodul `submodules/NeQuickJRC` (aktuell eefa921):
+
+    cd submodules/NeQuickJRC
+    git apply ../NeQuickJRC-pic-fix.patch
+
+Inhalt:
+
+diff --git a/lib/CMakeLists.txt b/lib/CMakeLists.txt
+index 3f6888b..c3b613a 100644
+--- a/lib/CMakeLists.txt
++++ b/lib/CMakeLists.txt
+@@ -44,6 +44,7 @@ set(SOURCES
+ include_directories(${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/include/ )
+ 
+ add_library(${NEQUICK_LIB_NAME} ${SOURCES})
++set_property(TARGET ${NEQUICK_LIB_NAME} PROPERTY POSITION_INDEPENDENT_CODE ON)
+ target_include_directories(${NEQUICK_LIB_NAME} PUBLIC include)
+ install(TARGETS ${NEQUICK_LIB_NAME} DESTINATION lib)
+ install(FILES include/NeQuickG_JRC.h DESTINATION include)
