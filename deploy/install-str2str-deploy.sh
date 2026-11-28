@@ -23,6 +23,8 @@ if [ ! -f /etc/rtklib/str2str.env ]; then
 else
     echo "    existiert bereits, unveraendert"
 fi
+# Windows-Zeilenenden entfernen (sonst passen die Variablennamen nicht)
+sed -i 's/\r$//' /etc/rtklib/str2str.env
 chown root:root /etc/rtklib/str2str.env
 chmod 0600 /etc/rtklib/str2str.env
 

@@ -5,8 +5,16 @@
 # Zusaetzliche Argumente werden an str2str durchgereicht (z. B. "-t 3").
 set -euo pipefail
 
-: "${NTRIPC_CRED:?NTRIPC_CRED fehlt in /etc/rtklib/str2str.env}"
-: "${RTK2GO_CRED:?RTK2GO_CRED fehlt in /etc/rtklib/str2str.env}"
+ENVF="${STR2STR_ENV:-/etc/rtklib/str2str.env}"
+if [ -r "$ENVF" ]; then
+    set -a
+    # CRLF-tolerant: Windows-Zeilenenden wuerden sonst den Variablennamen verfaelschen
+    . <(sed 's/\r$//' "$ENVF")
+    set +a
+fi
+
+: "${NTRIPC_CRED:?NTRIPC_CRED fehlt in $ENVF}"
+: "${RTK2GO_CRED:?RTK2GO_CRED fehlt in $ENVF}"
 
 BASE="${RTKLIB_BASE:-/datastore22/GitHub/RTKLIB}"
 DEV="${M8T_DEVICE:-/dev/serial/by-id/usb-u-blox_AG_-_www.u-blox.com_u-blox_GNSS_receiver-if00}"
