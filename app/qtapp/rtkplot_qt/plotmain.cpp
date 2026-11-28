@@ -136,7 +136,7 @@ Plot::Plot(QWidget *parent) : QMainWindow(parent), ui(new Ui::Plot)
 
     observationIndex = 0;
     observation = obs0;
-    memset(&navigation, 0, sizeof(navigation));
+    navigation = new nav_t{};
     station = sta0;
     gis = gis0;
     simulatedObservation = 0;
@@ -198,12 +198,11 @@ Plot::Plot(QWidget *parent) : QMainWindow(parent), ui(new Ui::Plot)
     strinit(stream + 1);
 
     ui->cBFrequencyType->clear();
-    ui->cBFrequencyType->addItem(QStringLiteral("L1/LC"));
-    if (NFREQ >= 2) ui->cBFrequencyType->addItem(QStringLiteral("L2/E5b"));
-    if (NFREQ >= 3) ui->cBFrequencyType->addItem(QStringLiteral("L5/E5a"));
-    if (NFREQ >= 4) ui->cBFrequencyType->addItem(QStringLiteral("L6"));
-    if (NFREQ >= 5) ui->cBFrequencyType->addItem(QStringLiteral("L7"));
-    if (NFREQ >= 6) ui->cBFrequencyType->addItem(QStringLiteral("L8"));
+    ui->cBFrequencyType->addItem(QStringLiteral("L1/E1/B1"));
+    if (NFREQ >= 2) ui->cBFrequencyType->addItem(QStringLiteral("L2/E5b/B2b"));
+    if (NFREQ >= 3) ui->cBFrequencyType->addItem(QStringLiteral("L5/E5a/B2a"));
+    if (NFREQ >= 4) ui->cBFrequencyType->addItem(QStringLiteral("L6/E6/B3"));
+    if (NFREQ >= 5) ui->cBFrequencyType->addItem(QStringLiteral("E5a+b/B2a+b"));
     ui->cBFrequencyType->setCurrentIndex(0);
 
     tleData.n = tleData.nmax = 0;
@@ -396,6 +395,8 @@ Plot::~Plot()
     delete lWRangeList;
 
     delete tVdirectorySelector;
+
+    delete navigation;
 }
 // callback on all events ----------------------------------------------------
 bool Plot::eventFilter(QObject *obj, QEvent *event)
@@ -669,29 +670,29 @@ void Plot::dropEvent(QDropEvent *event)
 void Plot::openSolution1()
 {
     trace(3, "openSolution1\n");
-
-    readSolution(QStringList(QDir::toNativeSeparators(QFileDialog::getOpenFileName(this, tr("Open Solution 1"), solutionFiles[0].value(0), tr("Solution File (*.pos *.stat *.nmea *.nma *.txt *.ubx);;All (*.*)")))), 0);
+    QString filename = QFileDialog::getOpenFileName(this, tr("Open Solution 1"), solutionFiles[0].value(0), tr("Solution File (*.pos *.stat *.nmea *.nma *.txt *.ubx);;All (*.*)"));
+    if (!filename.isEmpty()) readSolution(QStringList(QDir::toNativeSeparators(filename)), 0);
 }
 // callback on menu-open-solution-2 -----------------------------------------
 void Plot::openSolution2()
 {
     trace(3, "openSolution2\n");
-
-    readSolution(QStringList(QDir::toNativeSeparators(QFileDialog::getOpenFileName(this, tr("Open Solution 2"), solutionFiles[1].value(0), tr("Solution File (*.pos *.stat *.nmea *.nma *.txt *.ubx);;All (*.*)")))), 1);
+    QString filename = QFileDialog::getOpenFileName(this, tr("Open Solution 2"), solutionFiles[1].value(0), tr("Solution File (*.pos *.stat *.nmea *.nma *.txt *.ubx);;All (*.*)"));
+    if (!filename.isEmpty()) readSolution(QStringList(QDir::toNativeSeparators(filename)), 1);
 }
 // callback on menu-open-map-image ------------------------------------------
 void Plot::openMapImage()
 {
     trace(3, "openMapImage\n");
-
-    readMapData(QDir::toNativeSeparators(QFileDialog::getOpenFileName(this, tr("Open Map Image"), mapImageFile, tr("JPEG File (*.jpg *.jpeg);;All (*.*)"))));
+    QString filename = QFileDialog::getOpenFileName(this, tr("Open Map Image"), mapImageFile, tr("JPEG File (*.jpg *.jpeg);;All (*.*)"));
+    if (!filename.isEmpty()) readMapData(QDir::toNativeSeparators(filename));
 }
 // callback on menu-open-track-points ---------------------------------------
 void Plot::openShapeFile()
 {
     trace(3, "openShapeFile\n");
-
     QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Shape File"), QString(), tr("Shape File (*.shp);;All (*.*)"));
+    if (files.isEmpty()) return;
     for (int i = 0; i < files.size(); i++)
         files[i] = QDir::toNativeSeparators(files.at(i));
 
@@ -701,35 +702,37 @@ void Plot::openShapeFile()
 void Plot::openSkyImage()
 {
     trace(3, "openSkyImage\n");
-
-    readSkyData(QDir::toNativeSeparators(QFileDialog::getOpenFileName(this, tr("Open Sky Image"), skyImageFile, tr("JPEG File (*.jpg *.jpeg);;All (*.*)"))));
+    QString filename = QFileDialog::getOpenFileName(this, tr("Open Sky Image"), skyImageFile, tr("JPEG File (*.jpg *.jpeg);;All (*.*)"));
+    if (!filename.isEmpty()) readSkyData(QDir::toNativeSeparators(filename));
 }
 // callback on menu-oepn-waypoint -------------------------------------------
 void Plot::openWaypointsFile()
 {
     trace(3, "openWaypointFile\n");
-
-    readWaypoints(QDir::toNativeSeparators(QFileDialog::getOpenFileName(this, tr("Open Waypoints"), QString(), tr("Waypoints File (*.gpx *.pos);;All (*.*)"))));
+    QString filename = QFileDialog::getOpenFileName(this, tr("Open Waypoints"), QString(), tr("Waypoints File (*.gpx *.pos);;All (*.*)"));
+    if (!filename.isEmpty()) readWaypoints(QDir::toNativeSeparators(filename));
 }
 // callback on menu-open-obs-data -------------------------------------------
 void Plot::openObservationFile()
 {
     trace(3, "openObservationFile\n");
-    readObservation(QFileDialog::getOpenFileNames(this, tr("Open Obs/Nav Data"), observationFiles.value(0), tr("RINEX OBS (*.obs *.*o *.*O *.*d *.O.rnx *O.rnx *O.rnx.gz *O.crx *O.crx.gz *.*o.gz *.*o.Z *.d.gz *.d.Z);;All (*.*)")));
+    QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Obs/Nav Data"), observationFiles.value(0), tr("RINEX OBS (*.obs *.*o *.*O *.*d *.O.rnx *O.rnx *O.rnx.gz *O.crx *O.crx.gz *.*o.gz *.*o.Z *.d.gz *.d.Z);;All (*.*)"));
+    if (!files.isEmpty()) readObservation(files);
 }
 // callback on menu-open-nav-data -------------------------------------------
 void Plot::openNavigationFile()
 {
     trace(3, "openNavigationFile\n");
-
-    readNavigation(QFileDialog::getOpenFileNames(this, tr("Open Raw Obs/Nav Messages"), navigationFiles.value(0), tr("RINEX NAV (*.nav *.gnav *.hnav *.qnav *.*n *.*g *.*h *.*q *.*p *N.rnx *N.rnx.gz);;All (*.*)")));
+    QStringList files = QFileDialog::getOpenFileNames(this, tr("Open Raw Obs/Nav Messages"), navigationFiles.value(0), tr("RINEX NAV (*.nav *.gnav *.hnav *.qnav *.*n *.*g *.*h *.*q *.*p *N.rnx *N.rnx.gz);;All (*.*)"));
+    if (!files.isEmpty()) readNavigation(files);
 }
 // callback on menu-open-elev-mask ------------------------------------------
 void Plot::openElevationMaskFile()
 {
     trace(3, "openElevationMaskFile\n");
 
-    readElevationMaskData(QDir::toNativeSeparators(QDir::toNativeSeparators(QFileDialog::getOpenFileName(this, tr("Open Elevation Mask"), QString(), tr("Text File (*.txt);;All (*.*)")))));
+    QString filename = QFileDialog::getOpenFileName(this, tr("Open Elevation Mask"), QString(), tr("Text File (*.txt);;All (*.*)"));
+    if (!filename.isEmpty()) readElevationMaskData(QDir::toNativeSeparators(filename));
 }
 // callback on menu-vis-analysis --------------------------------------------
 void Plot::visibilityAnalysis()
@@ -775,35 +778,36 @@ void Plot::visibilityAnalysis()
 void Plot::savePlotImage()
 {
     trace(3, "savePlotImage\n");
-    buffer.save(QDir::toNativeSeparators(QFileDialog::getSaveFileName(this, tr("Save Image"), QString(), tr("JPEG  (*.jpg);;Windows Bitmap (*.bmp)"))));
+    QString filename = QFileDialog::getSaveFileName(this, tr("Save Image"), QString(), tr("JPEG  (*.jpg);;Windows Bitmap (*.bmp)"));
+    if (!filename.isEmpty()) buffer.save(QDir::toNativeSeparators(filename));
 }
 // callback on menu-save-waypoint -------------------------------------------
 void Plot::saveWaypointsFile()
 {
     trace(3, "saveWaypointsFile\n");
-
-    saveWaypoints(QDir::toNativeSeparators(QFileDialog::getSaveFileName(this, tr("Save Waypoints"), QString(), tr("GPX File (*.gpx *.pos);;All (*.*)"))));
+    QString filename = QFileDialog::getSaveFileName(this, tr("Save Waypoints"), QString(), tr("GPX File (*.gpx *.pos);;All (*.*)"));
+    if (!filename.isEmpty()) saveWaypoints(QDir::toNativeSeparators(filename));
 }
 // callback on menu-save-# of sats/dop --------------------------------------
 void Plot::saveDopFile()
 {
     trace(3, "saveDopFile\n");
-
-    saveDop(QDir::toNativeSeparators(QFileDialog::getSaveFileName(this, tr("Save Data"), QString(), tr("All (*.*);;Text File (*.txt)"))));
+    QString filename = QFileDialog::getSaveFileName(this, tr("Save Data"), QString(), tr("All (*.*);;Text File (*.txt)"));
+    if (!filename.isEmpty()) saveDop(QDir::toNativeSeparators(filename));
 }
 // callback on menu-save-snr,azel -------------------------------------------
 void Plot::saveSnrMpFile()
 {
     trace(3, "saveSnrMpFile\n");
-
-    saveSnrMp(QDir::toNativeSeparators(QFileDialog::getSaveFileName(this, tr("Save Data"), QString(), tr("All (*.*);;Text File (*.txt)"))));
+    QString filename = QFileDialog::getSaveFileName(this, tr("Save Data"), QString(), tr("All (*.*);;Text File (*.txt)"));
+    if (!filename.isEmpty()) saveSnrMp(QDir::toNativeSeparators(filename));
 }
 // callback on menu-save-elmask ---------------------------------------------
 void Plot::saveElevationMaskFile()
 {
     trace(3, "saveElevationMaskFile\n");
-
-    saveElevationMask(QDir::toNativeSeparators(QFileDialog::getSaveFileName(this, tr("Save Data"), QString(), tr("All (*.*);;Text File (*.txt)"))));
+    QString filename = QFileDialog::getSaveFileName(this, tr("Save Data"), QString(), tr("All (*.*);;Text File (*.txt)"));
+    if (!filename.isEmpty()) saveElevationMask(QDir::toNativeSeparators(filename));
 }
 // callback on menu-connection-settings -------------------------------------
 void Plot::showConnectionSettingsDialog()
@@ -1380,7 +1384,7 @@ void Plot::mousePressEvent(QMouseEvent *event)
 #endif
     dragCentX = centX;
 
-    trace(3, "mousePressEvent: X=%d Y=%d\n", dragStartX, dragStartY);
+    trace(3, "mousePressEvent: X=%f Y=%f\n", dragStartX, dragStartY);
 
     dragState = event->buttons().testFlag(Qt::LeftButton) ? 1 : (event->buttons().testFlag(Qt::RightButton) ? 11 : 0);
 
@@ -1434,7 +1438,7 @@ void Plot::mouseMove(QMouseEvent *event)
 void Plot::mouseReleaseEvent(QMouseEvent *event)
 {
 #if QT_VERSION > QT_VERSION_CHECK(6, 0, 0)
-    trace(3, "mouseReleaseEvent: X=%d Y=%d\n", ui->lblDisplay->mapFromGlobal(event->globalPosition()).x(),
+    trace(3, "mouseReleaseEvent: X=%f Y=%f\n", ui->lblDisplay->mapFromGlobal(event->globalPosition()).x(),
           ui->lblDisplay->mapFromGlobal(event->globalPosition()).y());
 #else
     trace(3, "mouseReleaseEvent: X=%d Y=%d\n", ui->lblDisplay->mapFromGlobal(event->globalPos()).x(),
@@ -1533,12 +1537,11 @@ void Plot::mouseDownSolution(int x, int y)
         graphTriple[0]->getLimits(xl, yl);
         graphTriple[0]->toPoint(x_pos, yl[1], pnt);
 
-        if ((x - pnt.x()) * (x - pnt.x()) + (y - pnt.y()) * (y - pnt.y()) < 5*5) {
+        double dx = x - pnt.x(), dy = y - pnt.y();
+        if (dx * dx + dy * dy < 5 * 5) {
             setCursor(Qt::SizeHorCursor);
-
             dragState = 20;
             refresh();
-
             return;
         }
     }
@@ -1583,7 +1586,8 @@ void Plot::mouseDownObservation(int x, int y)
         graphSingle->getLimits(xl, yl);
         graphSingle->toPoint(x_pos, yl[1], pnt);
 
-        if ((x - pnt.x()) * (x - pnt.x()) + (y - pnt.y()) * (y - pnt.y()) < 5*5) {
+        double dx = x - pnt.x(), dy = y - pnt.y();
+        if (dx * dx + dy * dy < 5 * 5) {
             setCursor(Qt::SizeHorCursor);
             dragState = 20;
             refresh();

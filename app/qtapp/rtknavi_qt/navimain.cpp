@@ -75,7 +75,7 @@ MainWindow *mainForm;
 #define KACYCLE     5000                // keep alive cycle (ms)
 #define TIMEOUT     10000               // inactive timeout time (ms)
 #define MAX_PORT_OFFSET  9              // max port number offset
-#define MAXTRKSCALE 23                  // track scale
+#define MAXTRKSCALE 26                  // track scale
 #define MAXPANELMODE 7                  // max panel mode
 
 #define SQRT(x)     ((x)<0.0||(x)!=(x)?0.0:sqrt(x))
@@ -126,7 +126,7 @@ MainWindow::MainWindow(QWidget *parent)
     timeSystem = solutionType = 0;
     for (int i = 0; i < 4; i++) {
         plotType[i] = frequencyType[i] = baselineMode[i] = trackType[i] = 0;
-        trackScale[i] = 5;
+        trackScale[i] = 8;
     };
     solutionsCurrent = solutionsStart = solutionsEnd = numSatellites[0] = numSatellites[1] = 0;
     nMapPoint = 0;
@@ -138,10 +138,12 @@ MainWindow::MainWindow(QWidget *parent)
 
     for (int i = 0; i < 2; i++)
         for (int j = 0; j < MAXSAT; j++) {
-            satellites[i][j] = validSatellites[i][j] = 0;
+            satellites[i][j] = 0;
             satellitesAzimuth[i][j] = satellitesElevation[i][j] = 0.0;
-            for (int k = 0; k < NFREQ; k++)
-                satellitesSNR[i][j][k] = 0;
+            for (int k = 0; k < NFREQ; k++) {
+                validSatellites[i][j][k] = 0;
+                satellitesSNR[i][j][k] = 0.0;
+            }
         }
 
     static opt_t rcvopts[] = {
@@ -490,84 +492,7 @@ void MainWindow::showRtkPlot()
 // callback on button-options -----------------------------------------------
 void MainWindow::showOptionsDialog()
 {
-    int itype[] = {STR_SERIAL, STR_TCPCLI, STR_TCPSVR, STR_NTRIPCLI, STR_FILE, STR_FTP, STR_HTTP};
-    int otype[] = {STR_SERIAL, STR_TCPCLI, STR_TCPSVR, STR_NTRIPSVR, STR_NTRIPCAS, STR_FILE};
-    char buff[1024], *p, *q;
-
     trace(3, "showOptionsDialog\n");
-
-    for (int i = 0; i < 8; i++) {
-        int stype = streamType[i];
-        if (i < 3) {
-            if (stype >= 0 && stype < (int)(sizeof(itype) / sizeof(int)))
-                strtype[i] = itype[stype];
-            else
-                strtype[i] = STR_NONE;
-        } else {
-            if (stype >= 0 && stype < (int)(sizeof(otype) / sizeof(int)))
-                strtype[i] = otype[stype];
-            else
-                strtype[i] = STR_NONE;
-        }
-
-        strfmt[i] = inputFormat[i];
-
-        if (!streamEnabled[i]) {
-            strtype[i] = STR_NONE;
-            strncpy(strpath[i], "", MAXSTR-1);
-        } else if (strtype[i] == STR_SERIAL) {
-            strncpy(strpath[i], qPrintable(paths[i][0]), MAXSTR-1);
-        } else if (strtype[i] == STR_FILE) {
-            strncpy(strpath[i], qPrintable(paths[i][2]), MAXSTR-1);
-        } else if (strtype[i] == STR_TCPSVR) {
-            strncpy(buff, qPrintable(paths[i][1]), MAXSTR-1);
-            if ((p = strchr(buff, '/'))) *p = '\0'; // TODO
-            if ((p = strrchr(buff, ':'))) {
-                strncpy(strpath[i], p, MAXSTR-1);
-            }
-            else {
-                strncpy(strpath[i], "", MAXSTR-1);
-            }
-        }
-        else if (strtype[i] == STR_TCPCLI) {
-            strncpy(buff, qPrintable(paths[i][1]), 1023);
-            if ((p = strchr(buff, '/'))) *p = '\0';
-            if ((p = strrchr(buff, '@'))) {
-                strncpy(strpath[i], p+1, MAXSTR-1);
-            }
-            else {
-                strncpy(strpath[i], buff, MAXSTR-1);
-            }
-        }
-        else if (strtype[i] == STR_NTRIPSVR) {
-            strncpy(buff, qPrintable(paths[i][1]), 1023);
-            if ((p = strchr(buff, ':')) && strchr(p + 1, '@')) {
-                strncpy(strpath[i], p, MAXSTR-1);
-            }
-            else {
-                strncpy(strpath[i], buff, MAXSTR-1);
-            }
-        }
-        else if (strtype[i] == STR_NTRIPCLI) {
-            strncpy(buff, qPrintable(paths[i][1]), 1023);
-            if ((p = strchr(buff, '/')) && (q = strchr(p + 1, ':'))) *q = '\0';
-            strncpy(strpath[i], buff, MAXSTR);
-        }
-        else if (strtype[i] == STR_NTRIPCAS) {
-            strncpy(buff, qPrintable(paths[i][1]), 1023);
-            if ((p = strchr(buff, '/')) && (q = strchr(p + 1, ':'))) *q = '\0';
-            if ((p = strchr(buff, '@'))) {
-                *(p + 1) = '\0';
-                strncpy(strpath[i], buff, MAXSTR-1);
-            }
-            if ((p = strchr(p ? p + 2 : buff, ':'))) {
-                strncat(strpath[i], p, MAXSTR-1);
-            }
-        } else if (strtype[i] == STR_FTP || strtype[i] == STR_HTTP)
-        {
-            strncpy(strpath[i], qPrintable(paths[i][3]), MAXSTR-1);
-        }
-    }
 
     int solutionBufferSize_old = optDialog->solutionBufferSize;
     int monitorPort_old = optDialog->monitorPort;
@@ -578,40 +503,6 @@ void MainWindow::showOptionsDialog()
     optDialog->exec();
 
     if (optDialog->result() != QDialog::Accepted) return;
-
-    for (int i = 0; i < 8; i++) {
-        streamType[i] = 0; // Default to serial
-        bool found = false;
-        if (i < 3) {
-            // Input
-            for (int j = 0; j < (int)(sizeof(itype) / sizeof(int)); j++) {
-                if (strtype[i] != itype[j]) continue;
-                streamType[i] = j;
-                found = true;
-                break;
-            }
-        } else {
-            // Output or log
-            for (int j = 0; j < (int)(sizeof(otype) / sizeof(int)); j++) {
-                if (strtype[i] != otype[j]) continue;
-                streamType[i] = j;
-                found = true;
-                break;
-            }
-        }
-        // Disable if the stream type is not found.
-        if (found == false) streamEnabled[i] = false;
-        if (i < 5) inputFormat[i] = strfmt[i];
-
-        if (strtype[i] == STR_SERIAL)
-            paths[i][0] = strpath[i];
-        else if (strtype[i] == STR_FILE)
-            paths[i][2] = strpath[i];
-        else if (strtype[i] <= STR_NTRIPCLI)
-            paths[i][1] = strpath[i];
-        else if (strtype[i] <= STR_HTTP)
-            paths[i][3] = strpath[i];
-    }
 
     if (solutionBufferSize_old != optDialog->solutionBufferSize) {
         initSolutionBuffer();
@@ -1662,8 +1553,9 @@ void MainWindow::drawSolutionPlot(QLabel *plot, int type, int freq)
 
     int w = buffer.size().width() - 2;
     int h = buffer.height() - 2;
-    int i, j, x, sat[2][MAXSAT], ns[2], snr[2][MAXSAT][NFREQ], vsat[2][MAXSAT];
-    int *snr0[MAXSAT], *snr1[MAXSAT], topMargin = QFontMetrics(optDialog->panelFont).height()*3/2;
+    int i, j, x, sat[2][MAXSAT], ns[2], vsat[2][MAXSAT][NFREQ];
+    double snr[2][MAXSAT][NFREQ];
+    int topMargin = QFontMetrics(optDialog->panelFont).height()*3/2;
     double az[2][MAXSAT], el[2][MAXSAT], rr[3], pos[3];
 
     trace(4, "drawSolutionPlot\n");
@@ -1672,12 +1564,8 @@ void MainWindow::drawSolutionPlot(QLabel *plot, int type, int freq)
         fstr[i + 1] = QStringLiteral("L%1").arg(i + 1);
     fstr[i + 1] = " SYS";
 
-    for (i = 0; i < MAXSAT; i++) {
-        snr0[i] = snr[0][i];
-        snr1[i] = snr[1][i];
-    }
-    ns[0] = rtksvrostat(rtksvr, 0, &time, sat[0], az[0], el[0], snr0, vsat[0]);
-    ns[1] = rtksvrostat(rtksvr, 1, &time, sat[1], az[1], el[1], snr1, vsat[1]);
+    ns[0] = rtksvrostat(rtksvr, 0, &time, sat[0], az[0], el[0], snr[0], vsat[0]);
+    ns[1] = rtksvrostat(rtksvr, 1, &time, sat[1], az[1], el[1], snr[1], vsat[1]);
 
     rtksvrlock(rtksvr);
     matcpy(rr, rtksvr->rtk.sol.rr, 3, 1);
@@ -1691,15 +1579,17 @@ void MainWindow::drawSolutionPlot(QLabel *plot, int type, int freq)
                 satellites[i][j] = sat[i][j];
                 satellitesAzimuth[i][j] = az[i][j];
                 satellitesElevation[i][j] = el[i][j];
-                for (int k = 0; k < NFREQ; k++)
+                for (int k = 0; k < NFREQ; k++) {
+                    validSatellites[i][j][k] = vsat[i][j][k];
                     satellitesSNR[i][j][k] = snr[i][j][k];
-                validSatellites[i][j] = vsat[i][j];
+                }
             }
         } else {
             for (j = 0; j < numSatellites[i]; j++) {
-                validSatellites[i][j] = 0;
-                for (int k = 0; k < NFREQ; k++)
-                    satellitesSNR[i][j][k] = 0;
+                for (int k = 0; k < NFREQ; k++) {
+                    validSatellites[i][j][k] = 0;
+                    satellitesSNR[i][j][k] = 0.0;
+                }
             }
         }
     }
@@ -1720,12 +1610,12 @@ void MainWindow::drawSolutionPlot(QLabel *plot, int type, int freq)
             drawText(c, w / 2 + x, 1, s2, Qt::darkGray, 1, 2);
         }
     } else if (type == 1) { // snr plot rover
-        drawSnr(c, w, h - topMargin, 0, topMargin, 0, type);
+        drawSnr(c, w, h - topMargin, 0, topMargin, 0, freq);
         s1 = tr("Rover %L1 SNR (dBHz)").arg(fstr[freq]);
         drawText(c, x, 1, s1, Qt::darkGray, 1, 2);
     } else if (type == 2) { // skyplot rover
-        drawSatellites(c, w, h, 0, 0, 0, type);
-        s1 = tr("Rover %L1").arg(fstr[type]);
+        drawSatellites(c, w, h, 0, 0, 0, freq);
+        s1 = tr("Rover %L1").arg(fstr[freq]);
         drawText(c, x, 1, s1, Qt::darkGray, 1, 2);
     } else if (type == 3) { // skyplot+snr plot rover
         s1 = tr("Rover %L1").arg(fstr[freq]);
@@ -1780,7 +1670,7 @@ void MainWindow::updatePlot()
     }
 }
 // snr color ----------------------------------------------------------------
-QColor MainWindow::snrColor(int snr)
+QColor MainWindow::snrColor(double snr)
 {
     QColor color[] = {Qt::darkGreen, Color::Orange, Color::Fuchsia, Qt::blue, Qt::red, Qt::darkGray};
     uint32_t r1, g1, b1;
@@ -1788,9 +1678,9 @@ QColor MainWindow::snrColor(int snr)
     double a;
     int i;
 
-    if (snr < 25) return color[5];
-    if (snr < 27) return color[4];
-    if (snr > 47) return color[0];
+    if (snr < 25.0) return color[5];
+    if (snr < 27.0) return color[4];
+    if (snr > 47.0) return color[0];
     a = (snr - 27.5) / 5.0;
     i = static_cast<int>(a);
     a -= i;
@@ -1812,7 +1702,8 @@ void MainWindow::drawSnr(QPainter &c, int w, int h, int x0, int y0,
         QColor(128, 128, 128)
     };
     static const QColor color_sys[] = {Qt::darkGreen, Color::Orange, Color::Fuchsia, Qt::blue, Qt::red, Color::Teal, Qt::darkGray};
-    int i, j, snrIdx, sysIdx, numSystems, x1, y1, height, offset, topMargin, bottomMargin, hh, barDistance, barWidth, snr[NFREQ + 1], sysMask[7] = {0};
+    int i, j, snrIdx, sysIdx, numSystems, x1, y1, height, offset, topMargin, bottomMargin, hh, barDistance, barWidth, sysMask[7] = {0};
+    double snr[NFREQ + 1];
     char id[8], sys[] = "GREJCS", *q;
 
     trace(4, "drawSnr: w=%d h=%d x0=%d y0=%d index=%d freq=%d\n", w, h, x0, y0, index, freq);
@@ -1828,7 +1719,7 @@ void MainWindow::drawSnr(QPainter &c, int w, int h, int x0, int y0,
     for (snr[0] = MINSNR + 10; snr[0] < MAXSNR; snr[0] += 10) {
         y1 = y0 + hh - (snr[0] - MINSNR) * hh / (MAXSNR - MINSNR);
         c.drawLine(x0 + 2, y1, x0 + w - 20, y1);
-        drawText(c, x0 + w - 4, y1, QLocale().toString(snr[0]), Qt::darkGray, 2, 0);
+        drawText(c, x0 + w - 4, y1, QString::number(qRound(snr[0])), Qt::darkGray, 2, 0);
     }
 
     // draw outer box
@@ -1846,7 +1737,8 @@ void MainWindow::drawSnr(QPainter &c, int w, int h, int x0, int y0,
         satno2id(satellites[index][i], id);
         sysIdx = (q = strchr(sys, id[0])) ? (int)(q - sys) : 6;
 
-        for (j = snr[0] = 0; j < NFREQ; j++) {
+        snr[0] = 0.0;
+        for (j = 0; j < NFREQ; j++) {
             snr[j + 1] = satellitesSNR[index][i][j];
             if ((freq && freq == j + 1) || ((!freq || freq > NFREQ) && snr[j + 1] > snr[0]))
                 snr[0] = snr[j + 1];  // store max snr
@@ -1854,14 +1746,17 @@ void MainWindow::drawSnr(QPainter &c, int w, int h, int x0, int y0,
         for (j = 0; j < NFREQ + 2; j++) {
             snrIdx = j < NFREQ + 1 ? j : 0;
             offset = j < NFREQ + 1 ? 0 : 2;
-            if (snr[snrIdx] > 0) height = (snr[snrIdx] - MINSNR) * hh / (MAXSNR - MINSNR);
+            if (snr[snrIdx] > 0) height = (int)round((snr[snrIdx] - MINSNR) * hh / (MAXSNR - MINSNR));
             else height = offset;
             height = height > y1 - 2 ? y1 - 2 : (height < 0 ? 0 : height);  // limit bar from going negative or too high
 
             QRect r1(x1, y1, barWidth, -height);
             if (j == 0) {  // filled bar
                 c.setBrush(QBrush(freq < NFREQ + 1 ? snrColor(snr[snrIdx]) : color_sys[sysIdx], Qt::SolidPattern));
-                if (!validSatellites[index][i])
+                int any = 0;
+                for (int fi = 0; fi < NFREQ; fi++)
+                  if (validSatellites[index][i][fi]) { any = 1; break; }
+                if (!any)
                     c.setBrush(QBrush(QColor(QColorConstants::LightGray), Qt::SolidPattern));
             } else {  // outline only
                 c.setPen(j < NFREQ + 1 ? QColor(QColorConstants::LightGray) : Qt::darkGray);
@@ -1893,7 +1788,8 @@ void MainWindow::drawSatellites(QPainter &c, int w, int h, int x0, int y0,
     QColor color_text;
     QPoint p(w / 2, h / 2);
     double r = qMin(w * 0.95, h * 0.95) / 2, azel[MAXSAT * 2], dop[4];
-    int i, j, k, sysIdx, radius, x[MAXSAT], y[MAXSAT], snr[NFREQ + 1], nsats = 0;
+    int i, j, k, sysIdx, radius, x[MAXSAT], y[MAXSAT], nsats = 0;
+    double snr[NFREQ + 1];
     char id[8], sys[] = "GREJCIS", *q;
 
     trace(4, "drawSatellites: w=%d h=%d index=%d freq=%d\n", w, h, index, freq);
@@ -1903,13 +1799,17 @@ void MainWindow::drawSatellites(QPainter &c, int w, int h, int x0, int y0,
     // draw satellites
     for (i = 0, k = numSatellites[index] - 1; i < numSatellites[index] && i < MAXSAT; i++, k--) {
         if (satellitesElevation[index][k] <= 0.0) continue;
-        for (j = snr[0] = 0; j < NFREQ; j++) {
+        snr[0] = 0.0;
+        for (j = 0; j < NFREQ; j++) {
             snr[j + 1] = satellitesSNR[index][k][j];
             if ((freq && freq == j + 1) || ((!freq || freq > NFREQ) && snr[j + 1] > snr[0])) {
                 snr[0] = snr[j + 1]; // max snr
             }
         }
-        if (validSatellites[index][k] && (freq > NFREQ || snr[freq] > 0)) {
+        int anyValidSatFreq = 0;
+        for (int fi = 0; fi < NFREQ; fi++)
+          if (validSatellites[index][k][fi]) { anyValidSatFreq = 1; break; }
+        if (anyValidSatFreq && (freq > NFREQ || snr[freq] > 0.0)) {
             azel[nsats * 2] = satellitesAzimuth[index][k];
             azel[nsats * 2 + 1] = satellitesElevation[index][k];
             nsats++;
@@ -1920,11 +1820,11 @@ void MainWindow::drawSatellites(QPainter &c, int w, int h, int x0, int y0,
         y[i] = static_cast<int>(p.y() - r * (90 - satellitesElevation[index][k] * R2D) / 90 * cos(satellitesAzimuth[index][k])) + y0;
         radius = QFontMetrics(optDialog->panelFont).height();
 
-        c.setBrush(!validSatellites[index][k] ? Color::Silver :
-                        (freq < NFREQ ? snrColor(snr[freq]) : color_sys[sysIdx]));
+        c.setBrush(!anyValidSatFreq ? Color::Silver :
+                        (freq < NFREQ + 1 ? snrColor(snr[freq]) : color_sys[sysIdx]));
         c.setPen(Qt::darkGray);
         color_text = Qt::white;
-        if (freq < NFREQ + 1 && snr[freq] <= 0) {
+        if (freq < NFREQ + 1 && snr[freq] <= 0.0) {
             c.setPen(Color::Silver);
             color_text = Color::Silver;
         }
@@ -2041,17 +1941,18 @@ void MainWindow::drawTrack(QPainter &c, int id, QPaintDevice *plot)
     QPoint p1, p2;
     QString label;
     static const double scale[] = {
-        0.00021, 0.00047, 0.001, 0.0021, 0.0047, 0.01, 0.021, 0.047, 0.1,   0.21,   0.47,
-        1.0,	 2.1,	  4.7,	 10.0,	 21.0,	 47.0, 100.0, 210.0, 470.0, 1000.0, 2100.0,4700.0,
+        0.000021, 0.000047, 0.0001, 0.00021, 0.00047, 0.001, 0.0021, 0.0047,
+        0.01, 0.021, 0.047, 0.1,   0.21,   0.47,
+        1.0,	 2.1,	  4.7,	 10.0,	 21.0,	 47.0, 100.0, 210.0, 470.0, 1000.0, 2100.0, 4700.0,
         10000.0
     };
     double *x, *y, xt, yt, sx, sy, ref[3], pos[3], dr[3], enu[3];
-    int i, j, currentPointNo, numPoints = 0, type, scl;
+    int i, j, currentPointNo, numPoints = 0;
 
     trace(3, "drawTrack\n");
 
-    type = id == 0 ? trackType[0] : trackType[1];
-    scl = id == 0 ? trackScale[0] : trackScale[1];
+    int type = trackType[id];
+    int scl = trackScale[id];
 
     x = new double[optDialog->solutionBufferSize];
     y = new double[optDialog->solutionBufferSize];
@@ -2350,7 +2251,7 @@ void MainWindow::loadNavigation(nav_t *nav)
     QString str;
     eph_t eph0;
     char buff[2049], *p;
-    long toe_time,toc_time,ttr_time;
+    long unsigned toe_time,toc_time,ttr_time;
     int i;
 
     trace(3, "loadNavigation\n");
@@ -2358,13 +2259,13 @@ void MainWindow::loadNavigation(nav_t *nav)
     memset(&eph0, 0, sizeof(eph_t));
 
     for (i = 0; i < 2 * MAXSAT; i++) {
-        if ((str = settings.value(QString("navi/eph_%1").arg(i, 2)).toString()).isEmpty()) continue;
+        if ((str = settings.value(QString("navi/eph_%1").arg(i, 3, 10, QChar('0'))).toString()).isEmpty()) continue;
         nav->eph[i] = eph0;
         strncpy(buff, qPrintable(str), 2047);
         if (!(p = strchr(buff, ','))) continue;
         *p = '\0';
         if (!(nav->eph[i].sat = satid2no(buff))) continue;
-        sscanf(p + 1, "%d,%d,%d,%d,%ld,%ld,%ld,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%d,%d,%lf",
+        sscanf(p + 1, "%d,%d,%d,%d,%lu,%lu,%lu,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%d,%d,%lf",
                &nav->eph[i].iode,
                &nav->eph[i].iodc,
                &nav->eph[i].sva,
@@ -2433,9 +2334,9 @@ void MainWindow::saveNavigation(nav_t *nav)
         str = str + QString("%1,").arg(nav->eph[i].iodc);
         str = str + QString("%1,").arg(nav->eph[i].sva);
         str = str + QString("%1,").arg(nav->eph[i].svh);
-        str = str + QString("%1,").arg(static_cast<int>(nav->eph[i].toe.time));
-        str = str + QString("%1,").arg(static_cast<int>(nav->eph[i].toc.time));
-        str = str + QString("%1,").arg(static_cast<int>(nav->eph[i].ttr.time));
+        str = str + QString("%1,").arg(static_cast<long unsigned>(nav->eph[i].toe.time));
+        str = str + QString("%1,").arg(static_cast<long unsigned>(nav->eph[i].toc.time));
+        str = str + QString("%1,").arg(static_cast<long unsigned>(nav->eph[i].ttr.time));
         str = str + QString("%1,").arg(nav->eph[i].A, 0, 'E', 14);
         str = str + QString("%1,").arg(nav->eph[i].e, 0, 'E', 14);
         str = str + QString("%1,").arg(nav->eph[i].i0, 0, 'E', 14);
@@ -2460,7 +2361,7 @@ void MainWindow::saveNavigation(nav_t *nav)
         str = str + QString("%1,").arg(nav->eph[i].code);
         str = str + QString("%1,").arg(nav->eph[i].flag);
         str = str + QString("%1,").arg(nav->eph[i].tgd[1],0,'E',14);
-        settings.setValue(QString("navi/eph_%1").arg(i, 2), str);
+        settings.setValue(QString("navi/eph_%1").arg(i, 3, 10, QChar('0')), str);
     }
     str = "";
     for (i = 0; i < 8; i++) str = str + QString("%1,").arg(nav->ion_gps[i], 0, 'E', 14);
@@ -2535,14 +2436,15 @@ void MainWindow::loadOptions()
     trackType[1] = settings.value("setting/trktype2", 0).toInt();
     trackType[2] = settings.value("setting/trktype3", 0).toInt();
     trackType[3] = settings.value("setting/trktype4", 0).toInt();
-    trackScale[0] = settings.value("setting/trkscale1", 5).toInt();
-    trackScale[1] = settings.value("setting/trkscale2", 5).toInt();
-    trackScale[2] = settings.value("setting/trkscale3", 5).toInt();
-    trackScale[3] = settings.value("setting/trkscale4", 5).toInt();
+    trackScale[0] = settings.value("setting/trkscale1", 8).toInt();
+    trackScale[1] = settings.value("setting/trkscale2", 8).toInt();
+    trackScale[2] = settings.value("setting/trkscale3", 8).toInt();
+    trackScale[3] = settings.value("setting/trkscale4", 8).toInt();
     frequencyType[0] = settings.value("setting/freqtype1", 0).toInt();
     frequencyType[1] = settings.value("setting/freqtype2", 0).toInt();
     frequencyType[2] = settings.value("setting/freqtype3", 0).toInt();
     frequencyType[3] = settings.value("setting/freqtype4", 0).toInt();
+    for (int i = 0; i < 4; i++) if (frequencyType[i] > NFREQ + 1) frequencyType[i] = 0;
     baselineMode[0] = settings.value("setting/blmode1", 0).toInt();
     baselineMode[1] = settings.value("setting/blmode2", 0).toInt();
     baselineMode[2] = settings.value("setting/blmode3", 0).toInt();

@@ -111,7 +111,7 @@ static double prange(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt,
                      double *var)
 {
     double P1,P2,gamma,b1,b2;
-    int sat,sys,f2,bias_ix;
+    int sat,sys,f2;
 
     sat=obs->sat;
     sys=satsys(sat,NULL);
@@ -121,20 +121,13 @@ static double prange(const obsd_t *obs, const nav_t *nav, const prcopt_t *opt,
     *var=0.0;
 
     if (P1==0.0||(opt->ionoopt==IONOOPT_IFLC&&P2==0.0)) return 0.0;
-    bias_ix=code2bias_ix(sys,obs->code[0]);  /* L1 code bias */
-    if (bias_ix>0) { /* 0=ref code */
-        P1+=nav->cbias[sat-1][0][bias_ix-1];
+    P1-=code2bias(nav,sys,sat,obs->code[0],0);  /* L1 differential code bias */
+    if (sys!=SYS_GAL||f2!=1) { /* skip GAL P2 code bias for now to match previous version */
+        P2-=code2bias(nav,sys,sat,obs->code[f2],0); /* L2 or L5 differential code bias */
     }
-    /* GPS code biases are L1/L2, Galileo are L1/L5 */
-    if (sys==SYS_GAL&&f2==1) {
-        /* skip code bias, no GAL L2 bias available */
-    }
-    else {  /* apply L2 or L5 code bias */
-        bias_ix=code2bias_ix(sys,obs->code[f2]);
-        if (bias_ix>0) { /* 0=ref code */
-            P2+=nav->cbias[sat-1][1][bias_ix-1]; /* L2 or L5 code bias */
-        }
-    }
+    trace(5,"sys=%d sat=%d frq=%d, P: %.3f->%.3f, dt=%.3f\n",sys,obs->sat,0,obs->P[0],P1,(P1-obs->P[0])/(1E-9*CLIGHT));
+    trace(5,"sys=%d sat=%d frq=%d, P: %.3f->%.3f, dt=%.3f\n",sys,obs->sat,f2,obs->P[f2],P2,(P2-obs->P[f2])/(1E-9*CLIGHT));
+
     if (opt->ionoopt==IONOOPT_IFLC) { /* dual-frequency */
 
         if (sys==SYS_GPS||sys==SYS_QZS) { /* L1-L2 or L1-L5 */
@@ -294,7 +287,7 @@ extern int tropcorr(gtime_t time, const nav_t *nav, const double *pos,
 static int rescode(int iter, const obsd_t *obs, int n, const double *rs,
                    const double *dts, const double *vare, const int *svh,
                    const nav_t *nav, const double *x, const prcopt_t *opt,
-                   const ssat_t *ssat, double *v, double *H, double *var,
+                   double *v, double *H, double *var,
                    double *azel, int *vsat, double *resp, int *ns)
 {
     gtime_t time;
@@ -417,7 +410,7 @@ static int valsol(const double *azel, const int *vsat, int n,
 /* estimate receiver position ------------------------------------------------*/
 static int estpos(const obsd_t *obs, int n, const double *rs, const double *dts,
                   const double *vare, const int *svh, const nav_t *nav,
-                  const prcopt_t *opt, const ssat_t *ssat, sol_t *sol, double *azel,
+                  const prcopt_t *opt, sol_t *sol, double *azel,
                   int *vsat, double *resp, char *msg)
 {
     double x[NX]={0},dx[NX],Q[NX*NX],*v,*H,*var,sig;
@@ -432,7 +425,7 @@ static int estpos(const obsd_t *obs, int n, const double *rs, const double *dts,
     for (i=0;i<MAXITR;i++) {
 
         /* pseudorange residuals (m) */
-        nv=rescode(i,obs,n,rs,dts,vare,svh,nav,x,opt,ssat,v,H,var,azel,vsat,resp,
+        nv=rescode(i,obs,n,rs,dts,vare,svh,nav,x,opt,v,H,var,azel,vsat,resp,
                    &ns);
 
         if (nv<NX) {
@@ -488,7 +481,7 @@ static int estpos(const obsd_t *obs, int n, const double *rs, const double *dts,
 /* RAIM FDE (failure detection and exclusion) -------------------------------*/
 static int raim_fde(const obsd_t *obs, int n, const double *rs,
                     const double *dts, const double *vare, const int *svh,
-                    const nav_t *nav, const prcopt_t *opt, const ssat_t *ssat,
+                    const nav_t *nav, const prcopt_t *opt,
                     sol_t *sol, double *azel, int *vsat, double *resp, char *msg)
 {
     obsd_t *obs_e;
@@ -515,7 +508,7 @@ static int raim_fde(const obsd_t *obs, int n, const double *rs,
             svh_e[k++]=svh[j];
         }
         /* estimate receiver position without a satellite */
-        if (!estpos(obs_e,n-1,rs_e,dts_e,vare_e,svh_e,nav,opt,ssat,&sol_e,azel_e,
+        if (!estpos(obs_e,n-1,rs_e,dts_e,vare_e,svh_e,nav,opt,&sol_e,azel_e,
                     vsat_e,resp_e,msg_e)) {
             trace(3,"raim_fde: exsat=%2d (%s)\n",obs[i].sat,msg);
             continue;
@@ -700,11 +693,11 @@ extern int pntpos(const obsd_t *obs, int n, const nav_t *nav,
     satposs(sol->time,obs,n,nav,opt_.sateph,rs,dts,var,svh);
 
     /* estimate receiver position and time with pseudorange */
-    stat=estpos(obs,n,rs,dts,var,svh,nav,&opt_,ssat,sol,azel_,vsat,resp,msg);
+    stat=estpos(obs,n,rs,dts,var,svh,nav,&opt_,sol,azel_,vsat,resp,msg);
 
     /* RAIM FDE */
     if (!stat&&n>=6&&opt->posopt[4]) {
-        stat=raim_fde(obs,n,rs,dts,var,svh,nav,&opt_,ssat,sol,azel_,vsat,resp,msg);
+        stat=raim_fde(obs,n,rs,dts,var,svh,nav,&opt_,sol,azel_,vsat,resp,msg);
     }
     /* estimate receiver velocity with Doppler */
     if (stat) {

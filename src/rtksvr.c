@@ -327,6 +327,7 @@ static void update_eph(rtksvr_t *svr, nav_t *nav, int ephsat, int ephset,
                  timediff(eph1->toc,eph2->toc)!=0.0)) {
                 *eph3=*eph2; /* current ->previous */
                 *eph2=*eph1; /* received->current */
+                trace(4,"update_eph: sat=%d iode %d->%d\n",ephsat,eph3->iode,eph2->iode);
                 }
             }
             svr->nmsg[index][1]++;
@@ -341,7 +342,8 @@ static void update_eph(rtksvr_t *svr, nav_t *nav, int ephsat, int ephset,
                    (geph1->iode!=geph3->iode&&geph1->iode!=geph2->iode)) {
                    *geph3=*geph2;
                    *geph2=*geph1;
-                update_glofcn(svr);
+                   update_glofcn(svr);
+                   trace(4,"update_eph: sat=%d iode %d->%d\n",ephsat,geph3->iode,geph2->iode);
                }
            }
            svr->nmsg[index][6]++;
@@ -392,16 +394,15 @@ static void update_antpos(rtksvr_t *svr, int index) {
   } else {
     sta = &svr->raw[index].sta;
   }
-  if (index == 1 && svr->rtk.opt.refpos == POSOPT_RTCM) {
+  if (index == 1 && svr->rtk.opt.refpos == POSOPT_RTCM && norm(sta->pos, 3) > RE_WGS84 / 2) {
     // Update base station position.
     for (int i = 0; i < 3; i++) svr->rtk.rb[i] = sta->pos[i];
     tracet(2, "updated antenna index=%d position to %.4f %.4f %.4f\n", index, svr->rtk.rb[0], svr->rtk.rb[1], svr->rtk.rb[2]);
   }
-  if (index == 0 && svr->rtk.opt.rovpos == POSOPT_RTCM &&
-      (svr->rtk.opt.mode == PMODE_FIXED || svr->rtk.opt.mode == PMODE_PPP_FIXED)) {
+  if (index == 0 && svr->rtk.opt.rovpos == POSOPT_RTCM && norm(sta->pos, 3) > RE_WGS84 / 2) {
     // Update rover fixed position.
     for (int i = 0; i < 3; i++) svr->rtk.opt.ru[i] = sta->pos[i];
-    tracet(2, "updated antenna index=%d position to %.4f %.4f %.4f\n", index, svr->rtk.rb[0], svr->rtk.rb[1], svr->rtk.rb[2]);
+    tracet(2, "updated antenna index=%d default position to %.4f %.4f %.4f\n", index, svr->rtk.opt.ru[0], svr->rtk.opt.ru[1], svr->rtk.opt.ru[2]);
   }
 
   // Antenna type and delta. These are updated independently of the antenna
@@ -442,43 +443,55 @@ static void update_antpos(rtksvr_t *svr, int index) {
 /* update ssr corrections ----------------------------------------------------*/
 static void update_ssr(rtksvr_t *svr, int index)
 {
-    int i,sys,prn,iode;
+    for (int i=0;i<MAXSAT;i++) {
+        int sat=i+1;
+        if (!svr->rtcm[index].ssr[i].update) continue;
+        svr->rtcm[index].ssr[i].update=0; // just check once per update 
 
-        for (i=0;i<MAXSAT;i++) {
-            if (!svr->rtcm[index].ssr[i].update) continue;
-
-            /* check consistency between iods of orbit and clock */
-        if (svr->rtcm[index].ssr[i].iod[0]!=svr->rtcm[index].ssr[i].iod[1]) {
+        // Check consistency between iods of orbit and clock.
+        if (svr->rtcm[index].ssr[i].iod[0]!=svr->rtcm[index].ssr[i].iod[1])
             continue;
-        }
-            svr->rtcm[index].ssr[i].update=0;
 
-            iode=svr->rtcm[index].ssr[i].iode;
-            sys=satsys(i+1,&prn);
-
-            /* check corresponding ephemeris exists */
-            if (sys==SYS_GPS||sys==SYS_GAL||sys==SYS_QZS) {
-                if (svr->nav.eph[i       ].iode!=iode&&
-                    svr->nav.eph[i+MAXSAT].iode!=iode) {
-                    continue;
-                }
+        // Check consistency of iode between ssr and broadcast.
+        int ssr_iode=svr->rtcm[index].ssr[i].iode, iode=-1;
+        if (ssr_iode<0) continue;
+        int prn;
+        if (satsys(sat, &prn)!=SYS_GLO) {
+            eph_t *eph=svr->nav.eph+i;
+            if (eph->sat==sat&&ssr_iode==eph->iode)  // check current ephemeris
+                iode=eph->iode;
+            else { // check previous ephemeris
+               eph=svr->nav.eph+i+2*MAXSAT;
+               if (eph->sat==sat&&ssr_iode==eph->iode)
+                   iode=eph->iode;
             }
-            else if (sys==SYS_GLO) {
-                if (svr->nav.geph[prn-1          ].iode!=iode&&
-                    svr->nav.geph[prn-1+MAXPRNGLO].iode!=iode) {
-                    continue;
-                }
+        } else { // SYS_GLO
+            geph_t *geph=svr->nav.geph+prn-1;
+            if (geph->sat==sat&&ssr_iode==geph->iode)
+                iode=geph->iode;
+            else { // check previous ephemeris
+                geph=svr->nav.geph+prn-1+MAXPRNGLO;
+                if (geph->sat==sat&&ssr_iode==geph->iode)
+                   iode=geph->iode;
+            }
+        }
+        if (iode!=-1) {
+            if (svr->nav.ssr[i].iode!=ssr_iode) {
+                trace(4,"update_ssr_iode: sat=%d %d->%d\n",sat,svr->nav.ssr[i].iode,ssr_iode);
             }
             svr->nav.ssr[i]=svr->rtcm[index].ssr[i];
-        }
-        svr->nmsg[index][7]++;
+       }
     }
+    svr->nmsg[index][7]++;
 
-/* update ssr corrections ----------------------------------------------------*/
+    /* update vtec */
+    svr->nav.vtec=svr->rtcm[index].nav.vtec;
+}
+
+/* update ssr ion corrections -------------------------------------------------*/
 static void update_ssr_ion(rtksvr_t *svr, int index) {
     svr->nav.ssr_ion = svr->rtcm[index].ssr_ion;
 }
-
 /* update rtk server struct --------------------------------------------------*/
 static void update_svr(rtksvr_t *svr, int ret, obs_t *obs, nav_t *nav,
                        int ephsat, int ephset, sbsmsg_t *sbsmsg, int index,
@@ -571,59 +584,186 @@ static int decoderaw(rtksvr_t *svr, int index)
     rtksvrunlock(svr);
     return fobs;
 }
+/* decode download file ------------------------------------------------------*/
+static void decodefile(rtksvr_t *svr, int index)
+{
+    tracet(4,"decodefile: index=%d\n",index);
 
+    nav_t *nav = (nav_t *)calloc(1, sizeof(nav_t));
+    if (nav == NULL) {
+      trace(1, "decodefile: nav alloc failed\n");
+      return;
+    }
+
+    rtksvrlock(svr);
+    
+    /* check file path completed */
+    int nb = svr->nb[index];
+    if (nb<=2||
+        svr->buff[index][nb-2]!='\r'||svr->buff[index][nb-1]!='\n') {
+        rtksvrunlock(svr);
+        free(nav);
+        return;
+    }
+    char file[1024];
+    strncpy(file,(char *)svr->buff[index],nb-2); file[nb-2]='\0';
+    svr->nb[index]=0;
+    
+    rtksvrunlock(svr);
+    
+    if (svr->format[index]==STRFMT_SP3) { /* precise ephemeris */
+        
+        /* read sp3 precise ephemeris */
+        readsp3(file,nav,0);
+        if (nav->ne<=0) {
+            tracet(1,"sp3 file read error: %s\n",file);
+            free(nav);
+            return;
+        }
+        /* update precise ephemeris */
+        rtksvrlock(svr);
+        
+        if (svr->nav.peph) free(svr->nav.peph);
+        svr->nav.ne = nav->ne;
+        svr->nav.nemax = nav->nemax;
+        svr->nav.peph=nav->peph;
+        svr->ftime[index]=utc2gpst(timeget());
+        strcpy(svr->files[index],file);
+        
+        rtksvrunlock(svr);
+    }
+    else if (svr->format[index]==STRFMT_RNXCLK) { /* precise clock */
+        
+        /* read rinex clock */
+        if (readrnxc(file,nav)<=0) {
+            tracet(1,"rinex clock file read error: %s\n",file);
+            free(nav);
+            return;
+        }
+        /* update precise clock */
+        rtksvrlock(svr);
+        
+        if (svr->nav.pclk) free(svr->nav.pclk);
+        svr->nav.nc = nav->nc;
+        svr->nav.ncmax = nav->ncmax;
+        svr->nav.pclk=nav->pclk;
+        svr->ftime[index]=utc2gpst(timeget());
+        strcpy(svr->files[index],file);
+        
+        rtksvrunlock(svr);
+    }
+    free(nav);
+}
+/* carrier-phase bias (fcb) correction ---------------------------------------*/
+static void corr_phase_bias(obsd_t *obs, int n, const nav_t *nav)
+{
+    double freq;
+    uint8_t code;
+    int i,j;
+    
+    for (i=0;i<n;i++) for (j=0;j<NFREQ;j++) {
+        if (obs[i].L[j]==0.0) continue;
+        code=obs[i].code[j];
+        if ((freq=sat2freq(obs[i].sat,code,nav))==0.0) continue;
+        
+        /* correct phase bias (cyc) */
+        obs[i].L[j]-=nav->ssr[obs[i].sat-1].pbias[code-1]*freq/CLIGHT;
+    }
+}
+/* periodic command ----------------------------------------------------------*/
+static void periodic_cmd(int cycle, const char *cmd, stream_t *stream)
+{
+    const char *p=cmd,*q;
+    char msg[1024],*r;
+    int n,period;
+    
+    for (p=cmd;;p=q+1) {
+        for (q=p;;q++) if (*q=='\r'||*q=='\n'||*q=='\0') break;
+        n=(int)(q-p); strncpy(msg,p,n); msg[n]='\0';
+        
+        period=0;
+        if ((r=strrchr(msg,'#'))) {
+            sscanf(r,"# %d",&period);
+            *r='\0';
+            while (*--r==' ') *r='\0'; /* delete tail spaces */
+        }
+        if (period<=0) period=1000;
+        if (*msg&&cycle%period==0) {
+            strsendcmd(stream,msg);
+        }
+        if (!*q) break;
+    }
+}
 /* baseline length -----------------------------------------------------------*/
 static double baseline_len(const rtk_t *rtk)
 {
     double dr[3];
     int i;
-    if (norm(rtk->sol.rr,3)<=0.0||norm(rtk->rb,3)<=0.0) return 0.0;
-    for (i=0;i<3;i++) dr[i]=rtk->sol.rr[i]-rtk->rb[i];
-    return norm(dr,3)*0.001; /* (km) */
-}
 
-/* carrier-phase bias (fcb) correction ---------------------------------------*/
-static void corr_phase_bias(obsd_t *obs, int n, const nav_t *nav)
-{
-    int i,j,code;
-    double freq;
-    
-    tracet(4,"corr_phase_bias: n=%d\n",n);
-    
-    for (i=0;i<n;i++) {
-        for (j=0;j<NFREQ;j++) {
-            if ((code=obs[i].code[j])==CODE_NONE) continue;
-            if ((freq=sat2freq(obs[i].sat,code,nav))==0.0) continue;
-            /* placeholder for phase bias correction */
-        }
+    if (norm(rtk->sol.rr,3) <= RE_WGS84 / 2 || norm(rtk->rb,3) <= RE_WGS84 / 2) return 0.0;
+
+    for (i=0;i<3;i++) {
+        dr[i]=rtk->sol.rr[i]-rtk->rb[i];
     }
-}
-
-/* decode download file ------------------------------------------------------*/
-static void decodefile(rtksvr_t *svr, int index)
-{
-    /* placeholder for file decoding */
-    tracet(4,"decodefile: index=%d\n",index);
-}
-
-/* periodic command ----------------------------------------------------------*/
-static void periodic_cmd(int cycle, const char *cmd, stream_t *stream)
-{
-    static int _cycle=-1;
-    if (_cycle<0) _cycle=cycle;
-    else if (cycle-_cycle<0) _cycle=cycle;
-    else if (cycle-_cycle<100) return;  /* MAXCMDPER=100 */
-    
-    _cycle=cycle;
-    
-    if (*cmd) strsendcmd(stream,cmd);
+    return norm(dr,3)*0.001; /* (km) */
 }
 
 /* send nmea request to base/nrtk input stream -------------------------------*/
 static void send_nmea(rtksvr_t *svr, uint32_t *tickreset)
 {
-    /* placeholder for nmea sending */
-    tracet(4,"send_nmea:\n");
+    sol_t sol_nmea={{0}};
+
+    if (svr->stream[1].state!=1) return;
+
+    if (svr->nmeareq==1) { /* lat-lon-hgt mode */
+        sol_nmea.stat=SOLQ_SINGLE;
+        sol_nmea.time=utc2gpst(timeget());
+        sol_nmea.ns = 10; // Some servers don't like when ns = 0.
+        matcpy(sol_nmea.rr,svr->nmeapos,3,1);
+    }
+    else if (svr->nmeareq==2) { /* single-solution mode */
+        if (norm(svr->rtk.sol.rr, 3) <= RE_WGS84 / 2) return;
+        sol_nmea.stat = svr->rtk.sol.stat;
+        sol_nmea.time = utc2gpst(timeget());
+        sol_nmea.ns = svr->rtk.sol.ns;
+        sol_nmea.age = svr->rtk.sol.age;
+        sol_nmea.refstationid = svr->rtk.sol.refstationid;
+        matcpy(sol_nmea.rr,svr->rtk.sol.rr,3,1);
+    }
+    else if (svr->nmeareq==3) { /* reset-and-single-sol mode */
+        /* send reset command if baseline over threshold */
+        double bl = baseline_len(&svr->rtk);
+        uint32_t tick = tickget();
+        if (bl>=svr->bl_reset&&(int)(tick-*tickreset)>MIN_INT_RESET) {
+            strsendcmd(svr->stream+1,svr->cmd_reset);
+            
+            tracet(2,"send reset: bl=%.3f rr=%.3f %.3f %.3f rb=%.3f %.3f %.3f\n",
+                   bl,svr->rtk.sol.rr[0],svr->rtk.sol.rr[1],svr->rtk.sol.rr[2],
+                   svr->rtk.rb[0],svr->rtk.rb[1],svr->rtk.rb[2]);
+            *tickreset=tick;
+        }
+        if (norm(svr->rtk.sol.rr, 3) <= RE_WGS84 / 2) return;
+        sol_nmea.stat = svr->rtk.sol.stat;
+        sol_nmea.time=utc2gpst(timeget());
+        sol_nmea.ns = svr->rtk.sol.ns;
+        sol_nmea.age = svr->rtk.sol.age;
+        sol_nmea.refstationid = svr->rtk.sol.refstationid;
+        matcpy(sol_nmea.rr,svr->rtk.sol.rr,3,1);
+
+        /* set predicted position if velocity > 36km/h */
+        double vel = norm(svr->rtk.sol.rr + 3, 3);
+        if (vel > 10.0) {
+            for (int i = 0; i < 3; i++) {
+                sol_nmea.rr[i]+=svr->rtk.sol.rr[i+3]/vel*svr->bl_reset*0.8;
+            }
+        }
+    }
+    else return;
+
+    strsendnmea(svr->stream + 1, &sol_nmea);
+    trace(3, "send nmea: stat=%d ns=%d age=%.3f ref=%d rr=%.3f %.3f %.3f\n",
+            sol_nmea.stat, sol_nmea.ns, sol_nmea.age, sol_nmea.refstationid,
+            sol_nmea.rr[0], sol_nmea.rr[1], sol_nmea.rr[2]);
 }
 
 /* rtk server thread ---------------------------------------------------------*/
@@ -635,6 +775,15 @@ static void *rtksvrthread(void *arg)
 {
     rtksvr_t *svr=(rtksvr_t *)arg;
     obs_t obs;
+    sol_t sol={{0}};
+    double tt;
+    uint32_t tick,ticknmea,tick1hz,tickreset;
+    uint8_t *p,*q;
+    char msg[128];
+    int i,j,k,n,cycle,cputime;
+    
+    tracet(3,"rtksvrthread:\n");
+    
     obsd_t *data = (obsd_t *)calloc(MAXOBS * 2, sizeof(obsd_t));
     if (data == NULL) {
         trace(1, "rtksvrthread: obsd_t alloc failed\n");
@@ -644,16 +793,8 @@ static void *rtksvrthread(void *arg)
     obs.n = 0;
     obs.nmax = MAXOBS * 2;
 
-    tracet(3,"rtksvrthread:\n");
-
     svr->state=1;
     svr->tick=tickget();
-    uint32_t ticknmea,tick1hz,tickreset,tick;
-    int i,j,n,cycle,cputime;
-    uint8_t *p,*q;
-    sol_t sol={{0}};
-    char msg[MAXSTRMSG];
-    
     ticknmea=tick1hz=svr->tick-1000;
     tickreset=svr->tick-MIN_INT_RESET;
 
@@ -706,8 +847,14 @@ static void *rtksvrthread(void *arg)
             for (j=0;j<svr->obs[0][i].n&&obs.n<MAXOBS*2;j++) {
                 obs.data[obs.n++]=svr->obs[0][i].data[j];
             }
-            for (j=0;j<svr->obs[1][0].n&&obs.n<MAXOBS*2;j++) {
-                obs.data[obs.n++]=svr->obs[1][0].data[j];
+            /* pair with the base epoch closest in time decoded this cycle */
+            for (k=0,j=1;j<fobs[1]&&svr->obs[0][i].n>0;j++) {
+                if (svr->obs[1][j].n>0&&(svr->obs[1][k].n==0||
+                    fabs(timediff(svr->obs[1][j].data[0].time,svr->obs[0][i].data[0].time))<
+                    fabs(timediff(svr->obs[1][k].data[0].time,svr->obs[0][i].data[0].time)))) k=j;
+            }
+            for (j=0;j<svr->obs[1][k].n&&obs.n<MAXOBS*2;j++) {
+                obs.data[obs.n++]=svr->obs[1][k].data[j];
             }
             /* carrier phase bias correction */
             if (!strstr(svr->rtk.opt.pppopt,"-DIS_FCB")) {
@@ -716,20 +863,28 @@ static void *rtksvrthread(void *arg)
             /* rtk positioning */
             rtksvrlock(svr);
             rtkpos(&svr->rtk,obs.data,obs.n,&svr->nav);
+            if (svr->rtcm[1].staid>0) svr->rtk.sol.refstationid=svr->rtcm[1].staid;
             rtksvrunlock(svr);
 
-            /* write solution */
-            for (i=0;i<svr->nsol;i++) {
-                writesol(svr,i);
-            }
             if (svr->rtk.sol.stat!=SOLQ_NONE) {
-                /* placeholder for solution processing */
+                /* adjust current time */
+                tt=(int)(tickget()-tick)/1000.0+DTTOL;
+                timeset(gpst2utc(timeadd(svr->rtk.sol.time,tt)));
+
+                /* write solution */
+                writesol(svr,i);
             }
             if ((int)(tickget()-tick)>=svr->cycle) {
                 svr->prcout+=fobs[0]-i-1;
             }
         }
-
+        /* keep the newest base epoch in obs[1][0] for cycles without base data */
+        if (fobs[1]>1) {
+            rtksvrlock(svr);
+            svr->obs[1][0].n=svr->obs[1][fobs[1]-1].n;
+            memcpy(svr->obs[1][0].data,svr->obs[1][fobs[1]-1].data,sizeof(obsd_t)*svr->obs[1][0].n);
+            rtksvrunlock(svr);
+        }
         /* send null solution if no solution (1hz) */
         if (svr->rtk.sol.stat==SOLQ_NONE&&(int)(tick-tick1hz)>=1000) {
             writesol(svr,0);
@@ -828,9 +983,18 @@ extern int rtksvrinit(rtksvr_t *svr)
     }
     for (i=0;i<MAXSTRRTK;i++) strinit(svr->stream+i);
 
+    for (i=0;i<MAXSAT;i++) {
+        svr->nav.ssr[i].iode=-1;
+        for (j=0;j<6;j++) {
+            svr->nav.ssr[i].t0[j]=time0;
+        }
+    }
+    
     for (i=0;i<3;i++) *svr->cmds_periodic[i]='\0';
     *svr->cmd_reset='\0';
     svr->bl_reset=10.0;
+    svr->pcvsr.pcv = NULL;
+    svr->pcvsr.n = svr->pcvsr.nmax = 0;
     rtklib_initlock(&svr->lock);
 
     return 1;
@@ -847,6 +1011,8 @@ extern void rtksvrfree(rtksvr_t *svr)
     free(svr->nav.eph );
     free(svr->nav.geph);
     free(svr->nav.seph);
+    free(svr->nav.peph);
+    free(svr->nav.pclk);
     for (i=0;i<3;i++) for (j=0;j<MAXOBSBUF;j++) {
         free(svr->obs[i][j].data);
     }
@@ -911,7 +1077,7 @@ extern int rtksvrstart(rtksvr_t *svr, int cycle, int buffsize, int *strs,
                        int nmeareq, const double *nmeapos, prcopt_t *prcopt,
                        solopt_t *solopt, stream_t *moni, char *errmsg)
 {
-    gtime_t time,time0={0};
+    gtime_t time;
     int i,j,rw;
 
     tracet(3,"rtksvrstart: cycle=%d buffsize=%d navsel=%d nmeacycle=%d nmeareq=%d\n",
@@ -980,11 +1146,14 @@ extern int rtksvrstart(rtksvr_t *svr, int cycle, int buffsize, int *strs,
             svr->rtk.rb[i]=i<3?prcopt->rb[i]:0.0;
         }
     }
+#ifdef RTKLIB_DISABLED
     /* update navigation data */
+    gtime_t time0 = {0};
     for (i=0;i<MAXSAT*4 ;i++) svr->nav.eph [i].ttr=time0;
     for (i=0;i<MAXPRNGLO*2;i++) svr->nav.geph[i].tof=time0;
     for (i=0;i<NSATSBS*2;i++) svr->nav.seph[i].tof=time0;
-
+#endif
+    
     /* set monitor stream */
     svr->moni=moni;
 
@@ -1004,6 +1173,11 @@ extern int rtksvrstart(rtksvr_t *svr, int cycle, int buffsize, int *strs,
             svr->rtcm[i].time=strs[i]==STR_FILE?strgettime(svr->stream+i):time;
         }
     }
+    if (svr->rtk.opt.sateph==EPHOPT_SSRAPC||svr->rtk.opt.sateph==EPHOPT_SSRCOM)
+        setseleph(SYS_GAL,1); // SSR mode not compatible with mixed I/NAV F/NAV ephemeris
+    else
+        setseleph(SYS_GAL,0); // restore to default
+
     /* sync input streams */
     strsync(svr->stream,svr->stream+1);
     strsync(svr->stream,svr->stream+2);
@@ -1130,36 +1304,32 @@ extern void rtksvrclosestr(rtksvr_t *svr, int index)
 *          int     *sat     O  satellite prn numbers
 *          double  *az      O  satellite azimuth angles (rad)
 *          double  *el      O  satellite elevation angles (rad)
-*          int     **snr    O  satellite snr for each freq (dBHz)
+*          double  **snr    O  satellite snr for each freq (dBHz)
 *                              snr[i][j] = sat i freq j snr
 *          int     *vsat    O  valid satellite flag
 * return : number of satellites
 *-----------------------------------------------------------------------------*/
-extern int rtksvrostat(rtksvr_t *svr, int rcv, gtime_t *time, int *sat,
-                       double *az, double *el, int **snr, int *vsat)
+extern int rtksvrostat(rtksvr_t *svr, int rcv, gtime_t *time, int sat[MAXSAT],
+                       double *az, double *el, double snr[MAXSAT][NFREQ], int vsat[MAXSAT][NFREQ])
 {
-    int i,j,ns;
-
     tracet(4,"rtksvrostat: rcv=%d\n",rcv);
 
     if (!svr->state) return 0;
     rtksvrlock(svr);
-    ns=svr->obs[rcv][0].n;
+    int ns=svr->obs[rcv][0].n;
     if (ns>0) {
         *time=svr->obs[rcv][0].data[0].time;
     }
-    for (i=0;i<ns;i++) {
+    for (int i=0;i<ns;i++) {
         sat [i]=svr->obs[rcv][0].data[i].sat;
         az  [i]=svr->rtk.ssat[sat[i]-1].azel[0];
         el  [i]=svr->rtk.ssat[sat[i]-1].azel[1];
-        for (j=0;j<NFREQ;j++) {
-            snr[i][j]=(int)(svr->obs[rcv][0].data[i].SNR[j]);
-        }
-        if (svr->rtk.sol.stat==SOLQ_NONE||svr->rtk.sol.stat==SOLQ_SINGLE) {
-            vsat[i]=svr->rtk.ssat[sat[i]-1].vs;
-        }
-        else {
-            vsat[i]=svr->rtk.ssat[sat[i]-1].vsat[0];
+        for (int j=0;j<NFREQ;j++) {
+            snr[i][j] = svr->obs[rcv][0].data[i].SNR[j];
+            if (svr->rtk.sol.stat == SOLQ_NONE || svr->rtk.sol.stat == SOLQ_SINGLE)
+              vsat[i][j] = svr->rtk.ssat[sat[i] - 1].vs;
+            else
+              vsat[i][j] = svr->rtk.ssat[sat[i] - 1].vsat[j];
         }
     }
     rtksvrunlock(svr);
