@@ -1366,6 +1366,18 @@ extern int init_raw(raw_t *raw, int format)
     for (i=0;i<MAXSAT*2 ;i++) raw->nav.eph  [i]=eph0;
     for (i=0;i<MAXSAT   ;i++) raw->nav.alm  [i]=alm0;
     for (i=0;i<NSATSBS*2;i++) raw->nav.seph [i]=seph0;
+
+    if (MAXPRNGLO > 0) {
+        geph_t geph0 = {0, -1};
+        raw->nav.geph = (geph_t *)malloc(sizeof(geph_t) * MAXPRNGLO);
+        if (raw->nav.geph == NULL) {
+            free_raw(raw);
+            return 0;
+        }
+        for (i = 0; i < MAXPRNGLO; i++) raw->nav.geph[i] = geph0;
+    }
+    raw->nav.ng = raw->nav.ngmax = MAXPRNGLO;
+
     raw->sta.name[0]=raw->sta.markerno[0]=raw->sta.markertype[0]='\0';
     raw->sta.observer[0]=raw->sta.agency[0]='\0';
     raw->sta.antdes[0]=raw->sta.antsno[0]='\0';
