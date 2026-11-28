@@ -1828,6 +1828,7 @@ static void holdamb(rtk_t *rtk, const double *xa)
         
     /* update states with constraints */
     if ((info=filter(rtk->x,rtk->P,H,v,R,rtk->nx,nv))) {
+    /* ... filter_biee(rtk->x,rtk->P,H,v,R,rtk->nx,nv) */
         errmsg(rtk,"filter error (info=%d)\n",info);
     }
     free(R);free(v); free(H);

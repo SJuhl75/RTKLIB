@@ -1,0 +1,30 @@
+1) Modify the filter function in the filter.c file to call the BIEE function instead of the existing integer ambiguity resolution function.
+   Include the header file for the BIEE function, biee.h, at the beginning of the filter.c file:
+#include "biee.h"
+
+2) Replace the call to the filter function with a call to the filter_biee function. This function takes the same arguments as filter but uses the BIEE algorithm instead of the standard filter algorithm:
+   if (!filter_biee(xp, Pp, y, R, H, nx, ny, n, stat)) {
+    free(H); free(R);
+    return 0;
+   }
+   Compile the modified filter.c file along with the other RTKLIB source files to create a new executable.
+
+3) Note that the filter_biee function assumes that the satellite clock bias and drift are included in the state vector x. If your RTKLIB configuration does not estimate these parameters, you will need to modify the BIEE function accordingly.
+
+#include filter.h
+--> estpos function:
+for (i = 0; i < nx; i++) x[i] = P[i+i*nx] = 0.0;
+for (i = 0; i < 3; i++) {
+    x[i]=sol->rr[i];
+    P[i+i*nx]=SQR(0.1);
+}
+--> initx funct
+/* initialize state vector x */
+initx(x, P, nx);
+
+
+
+Modify the estpos function in the rtkpos.c file to call the BIEE function instead of the existing integer ambiguity resolution function.
+
+Recompile the RTKLIB code base to create a new executable with the BIEE function integrated.
+

@@ -36,6 +36,7 @@
 #include <stdlib.h>
 #include <stdarg.h>
 #include <string.h>
+#include <stdint.h>
 #include <math.h>
 #include <time.h>
 #include <ctype.h>
@@ -564,6 +565,8 @@ typedef struct {        /* observation data record */
     unsigned char freq; /* GLONASS frequency channel (0-13) */
     double L[NFREQ+NEXOBS]; /* observation data carrier-phase (cycle) */
     double P[NFREQ+NEXOBS]; /* observation data pseudorange (m) */
+    unsigned char Lstd[NFREQ+NEXOBS]; /* stdev of carrier phase (0.004 cycles)  */
+    unsigned char Pstd[NFREQ+NEXOBS]; /* stdev of pseudorange (0.01*2^(n+5) meters) */
     float  D[NFREQ+NEXOBS]; /* observation data doppler frequency (Hz) */
 } obsd_t;
 
