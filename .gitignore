@@ -64,3 +64,4 @@ app/qtapp/packaging/packages/RtkLibInstaller.exe
 build
 
 tmp
+check/*
