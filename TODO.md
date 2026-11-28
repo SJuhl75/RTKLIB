@@ -42,6 +42,14 @@ Basis: `precision` @ `74a94e3f`, Upstream `rtklibexplorer/main` `3887538` vollst
 - [ ] M8T-Anbindung: `str2str -in serial://ttyACM0:115200:8:n:1:off#ubx -out tcpsvr://:2101#ubx`
 
 ### Umgebung
-- [ ] fehlende apt-Pakete installieren (Liste unten)
-- [ ] `cmake`/`gh` dauerhaft statt venv/`/tmp`
-- [ ] `~/.local`-Build von json-c durch `libjson-c-dev` ersetzen (dann Skript-Fallback unnoetig)
+- [x] apt-Pakete installiert (2026-11-28): cmake 3.28, ninja, pkg-config, libjson-c-dev,
+      libblas-dev, liblapack-dev, gdb, valgrind, ccache, clang-format, shellcheck,
+      poppler-utils, Qt6, gh
+- [x] `gh` eingeloggt (SJuhl75); PR #1 via `gh pr view` geprüft (`MERGEABLE`/`CLEAN`)
+- [x] Clean-Build ohne Fallbacks verifiziert:
+      `CMAKE=/usr/bin/cmake BUILD_DIR=build-clean ./scripts/build-str2str.sh`
+      (System-json-c/-BLAS, Qt erkannt, `RUNPATH=/opt/GitHub/RTKLIB/lib`)
+- [ ] alte Fallbacks entfernen, sobald nicht mehr gebraucht:
+      `~/.venvs/cmake`, `/tmp/cmake-venv`, `/tmp/json-c*`, `~/.local/{lib,include}/json-c*`
+- [ ] ARM-Cross-Toolchain (aarch64, qemu) – bewusst zurückgestellt
+- [ ] `socat` für PTY-/TCP-Tests ohne Hardware – bewusst zurückgestellt
