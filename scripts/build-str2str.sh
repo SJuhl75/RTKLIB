@@ -4,9 +4,11 @@
 #   ./scripts/build-str2str.sh                  # dynamisch, Host-Toolchain
 #   ./scripts/build-str2str.sh --static         # statische librtklib, Host-Toolchain
 #   ./scripts/build-str2str.sh --static --jammy # im ubuntu:22.04-Container (glibc 2.35)
+#   ./scripts/build-str2str.sh --rtkrcv         # rtkrcv_static, lokal (Dev-Umgebung)
 #
 # Optionen:
 #   --static   baut str2str_static (BUILD_STATIC_STR2STR=ON)
+#   --rtkrcv   baut rtkrcv_static (BUILD_STATIC_RTKRCV=ON), impliziert --static
 #   --jammy    baut in Docker ubuntu:22.04 (fuer Hosts mit aelterer glibc)
 #   -h|--help  diese Hilfe
 #
@@ -18,15 +20,17 @@ BUILD_DIR_EXPLICIT="${BUILD_DIR:-}"
 BUILD_DIR="${BUILD_DIR:-$ROOT/build-str2str}"
 JOBS="${JOBS:-$(nproc)}"
 STATIC=0
+RTKRCV=0
 JAMMY=0
 
 usage() {
-    sed -n '2,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,17p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 for arg in "$@"; do
     case "$arg" in
         --static) STATIC=1 ;;
+        --rtkrcv) RTKRCV=1; STATIC=1 ;;
         --jammy)  JAMMY=1; STATIC=1 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "FEHLER: unbekannte Option '$arg'" >&2; usage; exit 2 ;;
@@ -35,6 +39,15 @@ done
 
 TARGET="str2str"
 [ "$STATIC" = 1 ] && TARGET="str2str_static"
+[ "$RTKRCV" = 1 ] && TARGET="rtkrcv_static"
+RTKRCV_FLAG="OFF"
+[ "$RTKRCV" = 1 ] && RTKRCV_FLAG="ON"
+
+# rtkrcv_static wird nur in der Entwicklungsumgebung gebraucht -> lokal bauen.
+if [ "$RTKRCV" = 1 ] && [ "$JAMMY" = 1 ]; then
+    echo "Hinweis: --rtkrcv wird lokal gebaut, --jammy wird ignoriert" >&2
+    JAMMY=0
+fi
 
 # Docker-Build bekommt ein eigenes Verzeichnis: der CMake-Cache enthaelt
 # absolute Pfade (/src im Container vs. /opt/GitHub/... auf dem Host).
@@ -83,7 +96,7 @@ if [ "$JAMMY" = 1 ]; then
     echo "==> Docker $IMAGE, Ziel $TARGET, Build-Verzeichnis $REL_BUILD"
     docker run --rm $DNS_ARG -v "$ROOT:/src" -w /src "$IMAGE" bash -c "
         set -e
-        cmake -S . -B '$REL_BUILD' -DCMAKE_BUILD_TYPE=Release -DBUILD_STATIC_STR2STR=ON
+        cmake -S . -B '$REL_BUILD' -DCMAKE_BUILD_TYPE=Release -DBUILD_STATIC_STR2STR=ON -DBUILD_STATIC_RTKRCV='$RTKRCV_FLAG'
         cmake --build '$REL_BUILD' --target '$TARGET' -j\$(nproc)
         # Artefakte dem aufrufenden Benutzer ueberlassen (Container laeuft als root)
         chown -R $HOST_UID:$HOST_GID '/src/$REL_BUILD' '/src/bin/$TARGET' 2>/dev/null || true
@@ -139,6 +152,7 @@ STATIC_FLAG="OFF"
 "$CMAKE" -S "$ROOT" -B "$BUILD_DIR" \
     -DCMAKE_BUILD_TYPE=Release \
     -DBUILD_STATIC_STR2STR="$STATIC_FLAG" \
+    -DBUILD_STATIC_RTKRCV="$RTKRCV_FLAG" \
     -DCMAKE_PREFIX_PATH="${EXTRA_LIB%/lib}" \
     -DCMAKE_BUILD_WITH_INSTALL_RPATH=ON \
     -DCMAKE_INSTALL_RPATH="$ROOT/lib${EXTRA_LIB:+;$EXTRA_LIB}" \
@@ -151,6 +165,12 @@ echo
 echo "fertig: $ROOT/bin/$TARGET"
 ldd "$ROOT/bin/$TARGET" 2>/dev/null | grep -E 'rtklib|not found' || true
 echo
-echo "Beispiel (M8T ueber USB, UBX-Rohdaten als TCP-Server):"
-echo "  $ROOT/bin/$TARGET -in serial://ttyACM0:115200:8:n:1:off#ubx \\"
-echo "                     -out tcpsvr://:2101"
+if [ "$RTKRCV" = 1 ]; then
+    echo "Beispiel (Konsole auf Port 5002, Optionen aus Datei):"
+    echo "  $ROOT/bin/$TARGET -p 5002 -o rtkrcv.conf"
+    echo "  (im Konsole-Fenster: 'start' startet den RTK-Server)"
+else
+    echo "Beispiel (M8T ueber USB, UBX-Rohdaten als TCP-Server):"
+    echo "  $ROOT/bin/$TARGET -in serial://ttyACM0:115200:8:n:1:off#ubx \\"
+    echo "                     -out tcpsvr://:2101"
+fi

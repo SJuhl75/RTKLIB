@@ -62,8 +62,9 @@ else()
 endif()
 
 # Selbstenthaltene str2str-Variante: statische librtklib, keine .so zur Laufzeit.
-# Opt-in ueber -DBUILD_STATIC_STR2STR=ON (siehe scripts/build-str2str.sh --static).
-if(BUILD_STATIC_STR2STR)
+# Opt-in ueber -DBUILD_STATIC_STR2STR=ON bzw. -DBUILD_STATIC_RTKRCV=ON
+# (siehe scripts/build-str2str.sh --static / --rtkrcv).
+if(BUILD_STATIC_STR2STR OR BUILD_STATIC_RTKRCV)
   add_library(rtklib_static STATIC $<TARGET_OBJECTS:rtklib_obj>)
   set_property(TARGET rtklib_static PROPERTY C_STANDARD 99)
   set_target_properties(rtklib_static PROPERTIES OUTPUT_NAME rtklib)

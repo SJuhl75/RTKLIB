@@ -16,6 +16,7 @@ include(CTest)
 
 option(IERS_MODEL "Use Earth models from IERS" OFF)
 option(BUILD_STATIC_STR2STR "Build self-contained str2str (static librtklib)" OFF)
+option(BUILD_STATIC_RTKRCV "Build self-contained rtkrcv (static librtklib)" OFF)
 
 set(TEST_DATA_DIR ${CMAKE_CURRENT_SOURCE_DIR}/test/data)
 # configure rtklib

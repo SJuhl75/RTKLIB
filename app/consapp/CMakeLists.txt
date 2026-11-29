@@ -34,6 +34,13 @@ if (UNIX)
     set_target_properties(str2str_static PROPERTIES OUTPUT_NAME str2str_static)
     install(TARGETS str2str_static RUNTIME DESTINATION bin)
   endif()
+
+  if(BUILD_STATIC_RTKRCV)
+    add_executable(rtkrcv_static rtkrcv/rtkrcv.c rtkrcv/vt.c)
+    target_link_libraries(rtkrcv_static rtklib_static nequick pthread)
+    set_target_properties(rtkrcv_static PROPERTIES OUTPUT_NAME rtkrcv_static)
+    install(TARGETS rtkrcv_static RUNTIME DESTINATION bin)
+  endif()
 endif()
 
 # add additional libraries to compile on windows
