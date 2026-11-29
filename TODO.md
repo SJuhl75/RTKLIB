@@ -55,6 +55,11 @@ Basis: `precision` @ `74a94e3f`, Upstream `rtklibexplorer/main` `3887538` vollst
 - [x] `rc.local`-Eintrag entfernt (durch Nutzer)
 - [x] Build-Image `rtklib-jammy-build:22.04` (docker create/commit wegen DNS im LXC)
 - [x] Dokumentation `DEPLOY_STR2STR_TO_HOST.md` (Architektur, Logs, Versionen, Rollback, Fehlersuche)
+- [x] Paket 1: #66/#770/#166 gefixt, getestet, gepusht (`3948b486`, `2289b925`)
+- [x] Upstream-PRs erstellt: #66 → rtklibexplorer#967, #166 → rtklibexplorer#968,
+      #770 → rtklibexplorer#966 (alle `mergeable`)
+- [x] Deploy: unvollständige Drop-Datei während eines Builds = „warte" statt systemd-Failed
+- [ ] `deploy/str2str-deploy.sh` auf dem Host aktualisieren (Commit `a31467db`)
 - [ ] `deploy/str2str-deploy.sh` auf dem Host aktualisieren (Rollback-Schleife + KEEP=5)
 - [ ] `NTRIPC_CRED=` leeren, solange kein lokaler Caster auf 5003 läuft
 - [ ] Rollback-Test auf dem Host mit absichtlich kaputter Drop-Datei
