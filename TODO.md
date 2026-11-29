@@ -60,7 +60,6 @@ Basis: `precision` @ `74a94e3f`, Upstream `rtklibexplorer/main` `3887538` vollst
       #770 → rtklibexplorer#966 (alle `mergeable`)
 - [x] Deploy: unvollständige Drop-Datei während eines Builds = „warte" statt systemd-Failed
 - [ ] `deploy/str2str-deploy.sh` auf dem Host aktualisieren (Commit `a31467db`)
-- [ ] `deploy/str2str-deploy.sh` auf dem Host aktualisieren (Rollback-Schleife + KEEP=5)
 - [ ] `NTRIPC_CRED=` leeren, solange kein lokaler Caster auf 5003 läuft
 - [ ] Rollback-Test auf dem Host mit absichtlich kaputter Drop-Datei
 
