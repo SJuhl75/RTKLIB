@@ -44,6 +44,7 @@
 *                            use integer types in stdint.h
 *-----------------------------------------------------------------------------*/
 #include "rtklib.h"
+#include <stdlib.h>		/* getenv() fuer RTKLIB_SSR_NOIOD */
 /* #include "chrony.h"	/  2021-01-05 Added Chrony Integration by S. Juhl */
 #include <json-c/json.h>	/* 2022-01-16 Added JSON Output by S. Juhl	  */
 
@@ -441,8 +442,24 @@ static void update_antpos(rtksvr_t *svr, int index) {
   svr->nmsg[index][4]++;
 }
 /* update ssr corrections ----------------------------------------------------*/
+/* Diagnose-Schalter: RTKLIB_SSR_NOIOD=1 uebernimmt SSR-Korrekturen auch dann,
+   wenn die IODE nicht zur (vorhandenen) Broadcast-Ephemeride passt. Gedacht fuer
+   Streams, die keine IODE uebertragen (SSRZ-Encoder-Prototyp, IODE=0). Im
+   Normalbetrieb ungesetzt lassen - eine falsche Eph-Zuordnung verfaelscht die
+   Korrekturen. */
+static int ssr_ignore_iode(void)
+{
+    static int flag=-1;
+    if (flag<0) {
+        const char *s=getenv("RTKLIB_SSR_NOIOD");
+        flag=(s&&*s&&*s!='0')?1:0;
+        if (flag) trace(2,"update_ssr: IODE-Pruefung deaktiviert (RTKLIB_SSR_NOIOD)\n");
+    }
+    return flag;
+}
 static void update_ssr(rtksvr_t *svr, int index)
 {
+    int n_acc=0;
     for (int i=0;i<MAXSAT;i++) {
         int sat=i+1;
         if (!svr->rtcm[index].ssr[i].update) continue;
@@ -475,13 +492,15 @@ static void update_ssr(rtksvr_t *svr, int index)
                    iode=geph->iode;
             }
         }
-        if (iode!=-1) {
+        if (iode!=-1||ssr_ignore_iode()) {
             if (svr->nav.ssr[i].iode!=ssr_iode) {
                 trace(4,"update_ssr_iode: sat=%d %d->%d\n",sat,svr->nav.ssr[i].iode,ssr_iode);
             }
             svr->nav.ssr[i]=svr->rtcm[index].ssr[i];
+            n_acc++;
        }
     }
+    trace(3,"update_ssr: stream=%d %d Sats uebernommen\n",index+1,n_acc);
     svr->nmsg[index][7]++;
 
     /* update vtec */
