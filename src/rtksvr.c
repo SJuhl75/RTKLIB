@@ -959,15 +959,21 @@ extern int rtksvrinit(rtksvr_t *svr)
 
     memset(&svr->nav,0,sizeof(nav_t));
     memset(&svr->obs,0,sizeof(svr->obs));
+    /* GLONASS-Ephemeriden: update_eph() indiziert bis prn-1+MAXPRNGLO,
+       daher 2*MAXPRNGLO Plaetze (bei deaktiviertem ENAGLO nur ein Dummy). */
+    const int ngeph=(NSATGLO>0)?MAXPRNGLO*2:1;
     if (!(svr->nav.eph =(eph_t  *)malloc(sizeof(eph_t )*MAXSAT*4 ))||
+        !(svr->nav.geph=(geph_t *)malloc(sizeof(geph_t)*ngeph      ))||
         !(svr->nav.seph=(seph_t *)malloc(sizeof(seph_t)*NSATSBS*2))) {
         tracet(1,"rtksvrinit: malloc error\n");
         rtksvrfree(svr);
         return 0;
     }
     for (i=0;i<MAXSAT*4 ;i++) svr->nav.eph [i]=eph0;
+    for (i=0;i<ngeph      ;i++) memset(&svr->nav.geph[i],0,sizeof(geph_t));
     for (i=0;i<NSATSBS*2;i++) svr->nav.seph[i]=seph0;
     svr->nav.n =svr->nav.nmax =MAXSAT *4;
+    svr->nav.ng=svr->nav.ngmax=ngeph;
     svr->nav.ns=svr->nav.nsmax=NSATSBS*2;
 
     for (i=0;i<3;i++) for (j=0;j<MAXOBSBUF;j++) {
