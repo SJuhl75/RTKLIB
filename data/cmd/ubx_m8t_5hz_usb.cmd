@@ -7,8 +7,8 @@
 # turn on UBX RXM-SFRBX messages on USB
 !UBX CFG-MSG 2 19 0 0 0 1 0 0
 
-# turn on UBX TIM TM2 messages on USB
-!UBX CFG-MSG 13 3 0 0 0 1 0 0
+# TIM-TM2: aus - kostet Bandbreite, wird fuer PPP nicht gebraucht
+!UBX CFG-MSG 13 3 0 0 0 0 0 0
 
 # GNSS system settings
 # set GPS 8-16 channels on
@@ -30,14 +30,14 @@
 !UBX CFG-NAV5 1 3 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0
 
 # turn off extra messages default messages
-# NMEA GGA - Enable for GPSD!
-!UBX CFG-MSG 240 0 0 0 0 1 0 0
+# NMEA GGA: aus (kein GPSD/kein NTRIP-Client am Empfaenger)
+!UBX CFG-MSG 240 0 0 0 0 0 0 0
 # NMEA GLL
 !UBX CFG-MSG 240 1 0 0 0 0 0 0
 # NMEA GSA
 !UBX CFG-MSG 240 2 0 0 0 0 0 0
 # NMEA GSV
-!UBX CFG-MSG 240 3 0 0 0 1 0 0
+!UBX CFG-MSG 240 3 0 0 0 0 0 0
 # NMEA RMC
 !UBX CFG-MSG 240 4 0 0 0 0 0 0
 # NMEA VTG
@@ -58,12 +58,12 @@
 !UBX CFG-MSG 04 02 0 0 0 0 0 0
 !UBX CFG-MSG 10 38 0 0 0 0 0 0
 
-# Try to enable NAV(HP)POSECEF
-!UBX CFG-MSG 1 1 0 0 0 1 0 0
-!UBX CFG-MSG 1 19 0 0 0 1 0 0
+# NAV-POSECEF / NAV-HPPOSLLH: aus (reine Positionsausgabe, hier ungenutzt)
+!UBX CFG-MSG 1 1 0 0 0 0 0 0
+!UBX CFG-MSG 1 19 0 0 0 0 0 0
 
-# Set sample rate to 5 Hz
-!UBX CFG-RATE 200 1 1
+# Set sample rate to 1 Hz (16 kbit/s serielle Leitung: 5 Hz RAWX passt nicht)
+!UBX CFG-RATE 1000 1 1
 
 @
 !UBX CFG-RATE 1000 1 1
