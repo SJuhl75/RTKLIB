@@ -305,6 +305,9 @@ static void update_obs(rtksvr_t *svr, obs_t *obs, int index, int iobs)
             svr->obs[index][iobs].n=n;
             sortobs(&svr->obs[index][iobs]);
         }
+        if (getenv("RTKLIB_RCV_DEBUG"))
+            fprintf(stderr,"RcvDBG obs idx=%d iobs=%d n_in=%d keep=%d navsys=%x\n",
+                    index,iobs,obs->n,n,svr->rtk.opt.navsys);
         svr->nmsg[index][0]++;
     }
 /* update ephemeris ----------------------------------------------------------*/
@@ -899,8 +902,14 @@ static void *rtksvrthread(void *arg)
                 corr_phase_bias(obs.data,obs.n,&svr->nav);
             }
             /* rtk positioning */
+            if (getenv("RTKLIB_RCV_DEBUG"))
+                fprintf(stderr,"RcvDBG rtkpos ep=%d fobs=%d/%d n=%d t=%.0f\n",i,
+                        fobs[0],fobs[1],obs.n,obs.n>0?obs.data[0].time.time:0.0);
             rtksvrlock(svr);
             rtkpos(&svr->rtk,obs.data,obs.n,&svr->nav);
+            if (getenv("RTKLIB_RCV_DEBUG"))
+                fprintf(stderr,"RcvDBG sol stat=%d ns=%d\n",svr->rtk.sol.stat,
+                        svr->rtk.sol.ns);
             if (svr->rtcm[1].staid>0) svr->rtk.sol.refstationid=svr->rtcm[1].staid;
             rtksvrunlock(svr);
 

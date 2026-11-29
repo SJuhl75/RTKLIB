@@ -2472,6 +2472,8 @@ extern int rtkpos(rtk_t *rtk, const obsd_t *obs, int n, const nav_t *nav)
     if (rtk->P[0]==0||rtk->P[0]>STD_PREC_VAR_THRESH) {
         if (!pntpos(obs,nu,nav,&rtk->opt,&rtk->sol,NULL,rtk->ssat,msg)) {
             errmsg(rtk,"point pos error (%s)\n",msg);
+            if (getenv("RTKLIB_RCV_DEBUG"))
+                fprintf(stderr,"RcvDBG pntpos error: %s (nu=%d)\n",msg,nu);
 
             if (!rtk->opt.dynamics) {
                 outsolstat(rtk,nav);
