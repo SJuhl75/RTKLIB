@@ -492,6 +492,21 @@ static void update_ssr(rtksvr_t *svr, int index)
                    iode=geph->iode;
             }
         }
+        if (getenv("RTKLIB_SSR_DEBUG")) {
+            int prn_dbg, iode_cur=-1, iode_prv=-1, sat_cur=-1, sat_prv=-1;
+            if (satsys(sat,&prn_dbg)!=SYS_GLO) {
+                eph_t *e1=svr->nav.eph+i, *e2=svr->nav.eph+i+2*MAXSAT;
+                iode_cur=e1->iode; sat_cur=e1->sat;
+                iode_prv=e2->iode; sat_prv=e2->sat;
+            }
+            static uint8_t seen[MAXSAT]={0};
+            if (!seen[i]) {
+                seen[i]=1;
+                fprintf(stderr,"SSRDBG sat=%2d ssr_iode=%3d match=%d "
+                        "cur(sat=%2d iode=%3d) prev(sat=%2d iode=%3d)\n",
+                        sat,ssr_iode,iode,sat_cur,iode_cur,sat_prv,iode_prv);
+            }
+        }
         if (iode!=-1||ssr_ignore_iode()) {
             if (svr->nav.ssr[i].iode!=ssr_iode) {
                 trace(4,"update_ssr_iode: sat=%d %d->%d\n",sat,svr->nav.ssr[i].iode,ssr_iode);
@@ -600,6 +615,10 @@ static int decoderaw(rtksvr_t *svr, int index)
         update_svr(svr,ret,obs,nav,ephsat,ephset,sbsmsg,index,fobs);
         if (ret==1) fobs++;
     }
+    /* consume the bytes just decoded: without this the ring buffer never
+       drains, fills up to buffsize and the same bytes are decoded again in
+       every server cycle (frame desync, inflated message counters) */
+    svr->nb[index]=0;
     rtksvrunlock(svr);
     return fobs;
 }

@@ -26,6 +26,24 @@ Basis: `precision` @ `74a94e3f`, Upstream `rtklibexplorer/main` `3887538` vollst
       `SupplementaryGroups=dialout`, `ProtectProc=invisible`), Path-Unit + Timer,
       Deploy-Skript mit Hash-Check/Validierung/Rollback/30-s-Log, Installer, udev-Regel
 
+### 2026-11-29
+- [x] **UBX-Ausfall** (`rtkrcv`: `# of valid satellites 0`, `nav(0)`,
+      `bytes in input buffer 32768,32768`, `sbs()` wächst dauerhaft)
+      - Ursache 1: `decoderaw()` gab den dekodierten Anteil des Eingabepuffers
+        nicht frei – `svr->nb[index]=0;` ging beim Merge `3c0c2e59` verloren.
+        Der Puffer lief voll; danach wurden in **jedem** Server-Zyklus dieselben
+        Bytes erneut dekodiert (Desync → `err` steigt, `obs/ion/sbs`-Zähler
+        aufgebläht, Ephemeriden werden nie vollständig). Fix in `src/rtksvr.c`,
+        Regressionstest `test/utest/t_ubx.c` (`ubx_test`).
+      - Ursache 2: `decode_snav()` (RXM-SFRBX) übernahm jeden SBAS-Block
+        ungeprüft als SBAS-Meldung. Im Referenzmitschnitt `data/ubx.bin` tragen
+        3 von 6 Blöcken keine gültige SBAS-Präambel (0x53). Jetzt wird die
+        Präambel geprüft, ungültige Blöcke werden verworfen.
+      - Verifikation mit 90-s-Mitschnitt `data/ubx_90.bin` (R720, `str2str -c`):
+        `nb=0 obs=89 nav=16 gnav=5 err=0 ion=9 sbs=0`,
+        Ephemeriden G=9 / E=7 / R=5, Lösung `single`, `ns=19`
+        (vorher: Puffer 32768/32768, `nav(0)`, `# of valid satellites 0`).
+        Die Cmd-Datei wirkt (16 ACK, kein SBAS-SFRBX mehr, GPS/GAL/GLO aktiv).
 
 ## Offen
 
