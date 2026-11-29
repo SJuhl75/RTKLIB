@@ -13,8 +13,9 @@
 # GNSS system settings
 # set GPS 8-16 channels on
 !UBX CFG-GNSS 0 32 32 1 0 8 16 0 65537
-# set SBAS 1-3 channels on
-!UBX CFG-GNSS 0 32 32 1 1 1 3 0 65537
+# set SBAS off (keine SBAS-Ephemeriden/Rohdaten - kostet Bandbreite und
+# erzeugt Dekodierfehler; fuer SSR-PPP nicht erforderlich)
+!UBX CFG-GNSS 0 32 32 1 1 1 3 0 0
 # set Galileo 4-8 channels on
 !UBX CFG-GNSS 0 32 32 1 2 4 8 0 65537
 # set BeiDou 8-16 channels off
