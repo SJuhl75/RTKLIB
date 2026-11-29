@@ -323,7 +323,12 @@ int main(int argc, char **argv)
             logs[0] = log;
             log = "";
         }
-        else if (!strcmp(argv[i],"-msg")&&i+1<argc) msg=argv[++i];
+        else if (!strcmp(argv[i],"-msg")&&i+1<argc) {
+            msg=argv[++i];
+            /* -msg auch nach -out: gilt dann fuer den zuletzt definierten
+               Output (Issue #770) */
+            if (n>0) msgs[n]=msg;
+        }
         else if (!strcmp(argv[i],"-out")&&i+1<argc&&n<MAXSTR-1) {
             if (!decodepath(argv[++i],types+n+1,paths[n+1],fmts+n+1)) return EXIT_FAILURE;
             // Capture the current messages for this output stream.
