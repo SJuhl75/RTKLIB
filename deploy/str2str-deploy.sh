@@ -42,10 +42,19 @@ if [ -f "$STATEDIR/current.sha256" ] &&
     exit 0
 fi
 
-# --- Validieren, bevor irgendetwas ersetzt wird
-file "$DROP" | grep -q 'ELF' || die "kein ELF-Binary: $DROP"
-if ! timeout 10 "$DROP" -h >/dev/null 2>&1; then
-    die "Binary laeuft nicht (-h): $DROP"
+# Validieren, bevor irgendetwas ersetzt wird. Waehrend eines Builds kann die
+# Datei kurz fehlen oder unvollstaendig sein -> kein Fehler, naechster Lauf.
+valid=0
+for _ in 1 2 3; do
+    if file "$DROP" | grep -q 'ELF' && timeout 10 "$DROP" -h >/dev/null 2>&1; then
+        valid=1
+        break
+    fi
+    sleep 1
+done
+if [ "$valid" != 1 ]; then
+    log "Datei unvollstaendig/ungueltig (Build laeuft?), warte auf naechsten Lauf"
+    exit 0
 fi
 
 mkdir -p "$STATEDIR/$STAMP" "$LOGDIR"
