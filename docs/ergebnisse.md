@@ -28,3 +28,4 @@ GPS+Galileo, elmask 5°). Korrekturquellen: unser SSRZ→RTCM-Strom
 - DAB- gegen NTRIP-Transport (Lücken, Latenz)
 
 *Stand: 30.12.2026*
+
