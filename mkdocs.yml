@@ -1,0 +1,25 @@
+site_name: RTKLIB-SSRZ — Doku (Demo)
+site_description: SSRZ/Geo++-Unterstützung, str2vrs und Messergebnisse im RTKLIB-Fork
+site_url: https://sjuhl75.github.io/RTKLIB/
+repo_url: https://github.com/SJuhl75/RTKLIB
+repo_name: SJuhl75/RTKLIB
+edit_uri: edit/docs/docs/
+
+theme:
+  name: material
+  language: de
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+
+markdown_extensions:
+  - tables
+  - admonition
+  - attr_list
+  - pymdownx.superfences
+
+nav:
+  - Start: index.md
+  - Ergebnisse: ergebnisse.md
